@@ -1,0 +1,28 @@
+{
+  "name": "sigrank-otel",
+  "version": "0.1.0",
+  "description": "Local Claude Code telemetry collector and SigRank dashboard",
+  "private": false,
+  "repository": "github:SunrisesIllNeverSee/tokenpull-live",
+  "type": "module",
+  "bin": {
+    "sigrank-otel-cc": "src/cli.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "token-cascade": "0.2.1"
+  },
+  "license": "MIT",
+  "author": "Deric J. McHenry",
+  "scripts": {
+    "test": "node scripts/run-tests.mjs",
+    "golden": "node scripts/golden-check.mjs"
+  },
+  "devDependencies": {
+    "ajv": "^8.20.0",
+    "fast-uri": "^3.1.9",
+    "tteop-spec": "^0.1.5-draft"
+  }
+}
