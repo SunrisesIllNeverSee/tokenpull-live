@@ -259,11 +259,18 @@ http.createServer(async (req, res) => {
         return res.writeHead(200, J).end(isLocal(req) ? body : maskProjects(body)); }  // off this machine: project folder names become aliases
       // Integrity checks (src/integrity/): counts, scores and file ordinal + line per check, for one window. Never waits on the run: status is pending until the first one finishes.
       if (u.pathname === '/api/integrity') {
+        const summary = u.searchParams.get('summary') === '1';
+        if (u.searchParams.get('all') === '1') {   // every window in one answer (the run covers them all): what the Integrity matrix reads
+          if (!integrityJob) return json(res, 200, { status: 'off' });
+          const s = integrityJob(), ws = s.run?.windows;
+          return json(res, 200, { status: s.status, refreshing: s.refreshing, startedAt: s.startedAt, error: s.error, summary, ranAt: s.run?.ranAt ?? null, seconds: s.run?.seconds ?? null,
+            windows: ws ? Object.fromEntries(Object.entries(ws).map(([k, v]) => [k, summary ? summaryOf(v) : v])) : null });
+        }
         if (!WINDOWS.includes(days)) return json(res, 400, { error: 'days must be one of 0, 1, 7, 30, 90' });
         if (!integrityJob) return json(res, 200, { status: 'off', days });
         const w = windowForDays(days), s = integrityJob(), v = s.run?.windows?.[w];
         return json(res, 200, { status: s.status, refreshing: s.refreshing, startedAt: s.startedAt, error: s.error, days, window: w, ranAt: s.run?.ranAt ?? null, seconds: s.run?.seconds ?? null,
-          report: v ? (u.searchParams.get('summary') === '1' ? summaryOf(v) : v) : null }); }
+          report: v ? (summary ? summaryOf(v) : v) : null }); }
       // Claude Code's own /usage panel numbers, reproduced from transcripts.
       if (u.pathname === '/api/usage') return json(res, 200, usage(days));
       if (u.pathname === '/api/summary') return cached(res, u, (rows) => ok({ ...summarize(rows, { sinceMs, windowDays: days }), ...hist(rows) }));

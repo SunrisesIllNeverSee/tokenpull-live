@@ -78,14 +78,13 @@ async function artifactCounts(d) {
   return null;
 }
 
-// Integrity checks (src/integrity/): the per-window summary only (flags, scores, codes), no sample locations. Waits (up to 3 minutes) for the receiver's background run; null when
-// the checks are off, failed, or not finished.
-let igWaited = false;   // one run serves every window, so only the first request waits for it
-async function integrityCounts(d) {
-  for (let i = 0; i < (igWaited ? 1 : 90); i++) {
-    const g = await get(`/api/integrity?days=${d}&summary=1`);
+// Integrity checks (src/integrity/): every window in one answer, summary only (flags, scores, codes), no sample locations. Waits (up to 3 minutes) for the receiver's
+// background run; null when the checks are off, failed, or not finished.
+async function integrityAll() {
+  for (let i = 0; i < 90; i++) {
+    const g = await get('/api/integrity?all=1&summary=1');
     if (!g || g.status === 'off' || g.status === 'error') return null;
-    if (g.status === 'ready' && g.report) return g;
+    if (g.status === 'ready' && g.windows) return g;
     await new Promise((r) => setTimeout(r, 2000));
   }
   return null;
@@ -95,6 +94,11 @@ const snap = {}, cards = {}, integrity = { windows: {} };
 const put = (url, data) => { if (data != null) snap[url.replace(UUID, (m) => hashId(m))] = scrub(data); };
 
 console.error(`exporting from ${base}`);
+const ig = await integrityAll();
+if (ig) {
+  put('/api/integrity?all=1', ig);
+  const w0 = Object.values(ig.windows)[0]; Object.assign(integrity, { tool: w0.tool, version: w0.version, hash: w0.hash, ranAt: ig.ranAt }); integrity.windows = ig.windows;
+} else console.error('  integrity summary skipped (checks off, failed or not finished)');
 put('/api/deltas', await get('/api/deltas'));
 if (demo) put('/api/ledger', await get('/api/ledger'));
 for (const d of WINDOWS) {
@@ -104,9 +108,6 @@ for (const d of WINDOWS) {
   put(`/api/artifact?days=${d}`, await artifactCounts(d));
   put(`/api/sigrank?days=${d}`, await get(`/api/sigrank?days=${d}`));
   put(`/api/usage?days=${d}`, await get(`/api/usage?days=${d}`));
-  const ig = await integrityCounts(d); igWaited = true;
-  if (!ig) console.error(`  window ${d || 'all'}: integrity summary skipped (checks off, failed or not finished)`);
-  if (ig) { put(`/api/integrity?days=${d}`, ig); if (ig.window && d !== 1) { Object.assign(integrity, { tool: ig.report.tool, version: ig.report.version, hash: ig.report.hash, ranAt: ig.ranAt }); integrity.windows[ig.window] = ig.report; } }
   if (demo) { const a = snap[`/api/artifact?days=${d}`]; if (a) cards[d] = artifactCard(a, { days: d }); console.error(`  window ${d || 'all'}: aggregates only`); continue; }
   put(`/api/board?days=${d}`, await get(`/api/board?days=${d}`));
   const list = await get(`/api/sessions?days=${d}`);

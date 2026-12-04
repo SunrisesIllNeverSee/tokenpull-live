@@ -96,7 +96,11 @@ try {
   assert.ok(r.report.checks.record_integrity.sample.length);
   const sm = await (await fetch(base + '/api/integrity?days=0&summary=1')).json();
   assert.equal(sm.window, 'all'); assert.ok(!('sample' in sm.report.checks.record_integrity));
-  assert.ok(!/SECRET|secret-project|integrity-test-/.test(JSON.stringify([r, sm])), 'the API carries no text or paths');
+  const al = await (await fetch(base + '/api/integrity?all=1&summary=1')).json();
+  assert.equal(al.status, 'ready'); assert.deepEqual(Object.keys(al.windows), WINDOW_NAMES, 'one answer carries every window');
+  assert.ok(al.windows['7d'].checks.record_integrity.flags >= 2 && !JSON.stringify(al).includes('"sample"'), 'summary=1 drops sample locations');
+  assert.ok(Object.values((await (await fetch(base + '/api/integrity?all=1')).json()).windows['7d'].checks).some((c) => c.sample.length));
+  assert.ok(!/SECRET|secret-project|integrity-test-/.test(JSON.stringify([r, sm, al])), 'the API carries no text or paths');
 } finally { await stop(p); }
 p = await start({ SIGRANK_OTEL_INTEGRITY: '0' });
 try { assert.deepEqual(await (await fetch(base + '/api/integrity?days=7')).json(), { status: 'off', days: 7 }); } finally { await stop(p); }
@@ -130,9 +134,35 @@ const sleeper = path.join(tmp, 'sleeper-worker.mjs'); fs.writeFileSync(sleeper, 
 
 // 6. the page and the export carry it: a panel, no hardcoded check names, a summary-only block in snapshots
 const html = fs.readFileSync(path.join(src, 'dashboard.html'), 'utf8'), exp = fs.readFileSync(path.join(src, 'export.mjs'), 'utf8');
-assert.ok(html.includes('data-v="integrity"') && html.includes('function renderIntegrity') && html.includes('/api/integrity?days='));
-const panel = html.slice(html.indexOf('function renderIntegrity'), html.indexOf('const MICON'));
+assert.ok(html.includes('data-v="integrity"') && html.includes('function renderIntegrity') && html.includes('/api/integrity?all=1') && html.includes('data-ik') && html.includes('var(--orange)') && html.includes('var(--lime)'));
+const panel = html.slice(html.indexOf('const IWIN'), html.indexOf('const MICON'));
+assert.ok(panel.includes('Object.keys(W[w].checks') && /not_run/.test(panel), 'checks and windows come from the data');
 assert.ok(!/record_integrity|source_agreement|cache_pumping|double_counting|human_likelihood|cross_adapter/.test(panel), 'the panel iterates the checks it is given');
-assert.ok(exp.includes('/api/integrity?days=${d}&summary=1') && exp.includes('integrity: integrityBlock'), 'snapshots carry the summary block');
+assert.ok(exp.includes('/api/integrity?all=1&summary=1') && exp.includes("put('/api/integrity?all=1'") && exp.includes('integrity: integrityBlock'), 'snapshots carry the summary block');
+// 7. render the panel against fixtures: matrix cells, selection in place, stale-after-error, empty windows, no TypeError
+{
+  const a = html.indexOf('const IWIN'), b = html.indexOf('\nconst MICON');
+  const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fmt = (n, d = 0) => Number(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
+  const mk = new Function('esc', 'fmt', 'S', `let IN = S.IN, inSel = null; const days = S.days; ${html.slice(a, b)}; return { render: renderIntegrity, sel: () => inSel };`);
+  const fx = (o = {}) => ({ status: 'ready', summary: false, ranAt: '2026-12-04T00:00:00Z', seconds: 3, windows: Object.fromEntries(['7d', '30d', '90d', 'all'].map((w) => [w, { tool: 't', version: '1', hash: 'h', window: w, population: { requests: 10, sessions: 2 }, checks: {
+    alpha_check: { flags: w === '7d' ? 2 : 0, score: 0.9, codes: { some_code: 2 }, sample: w === '7d' ? [{ code: 'some_code', file: 1234, line: 56789 }] : [] },
+    beta_check: { flags: 0, status: 'not_run', codes: {}, sample: [] }, gamma_check: { flags: 0, codes: {}, sample: [], note: 'calibrated on one operator' } } }])), ...o });
+  const draw = (IN, days = 7) => { const el = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null }; const r = mk(esc, fmt, { IN, days }); r.render(el); return { html: el.innerHTML, sel: r.sel() }; };
+  const ok = draw(fx());
+  assert.deepEqual(ok.sel, { k: 'alpha_check', w: '7d' }, 'default is the first flagged cell of the current window');
+  assert.match(ok.html, /alpha check/); assert.match(ok.html, />—<\/button>/); assert.match(ok.html, />✓<\/button>/); assert.match(ok.html, /var\(--orange\)/);
+  assert.match(ok.html, /file 1,234:56,789|file 1234:56789/); assert.match(ok.html, /Calibrated on one operator/);
+  assert.ok(!/Locations are not included/.test(ok.html), 'live view does not claim a snapshot');
+  const nosamp = (IN) => ({ ...IN, windows: Object.fromEntries(Object.entries(IN.windows).map(([w, v]) => [w, { ...v, checks: Object.fromEntries(Object.entries(v.checks).map(([k, c]) => [k, { ...c, sample: [] }])) }])) });
+  assert.match(draw(nosamp(fx({ summary: true }))).html, /Locations are not included in a shared snapshot/);
+  assert.match(draw(nosamp(fx())).html, /No location recorded/);
+  const stale = draw({ ...fx(), status: 'error', error: 'the receiver did not answer (HTTP 500)' });
+  assert.match(stale.html, /Stale: the receiver did not answer/); assert.match(stale.html, /<table class="imx"/);
+  for (const bad of [{ status: 'ready', windows: {} }, { status: 'ready', windows: null }, { status: 'ready', windows: { '7d': { checks: {} } } }, { status: 'pending', windows: null }, { status: 'error', error: 'boom', windows: null }]) assert.doesNotThrow(() => draw(bad), JSON.stringify(bad));
+  assert.match(draw({ status: 'error', error: 'boom', windows: null }).html, /The last run failed: boom/);
+  assert.match(draw(fx(), 1).html, /24h has no window of its own/);
+  assert.match(draw(fx({ windows: { '7d': { ...fx().windows['7d'], checks: { x: { flags: 1, codes: {}, sample: [{ code: '<b>', file: '<i>', line: 1 }] } } } } })).html, /&lt;i&gt;/, 'locations are escaped');
+}
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('ok (integrity)');

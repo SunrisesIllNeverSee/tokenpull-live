@@ -215,6 +215,12 @@
 
   /* Explanations: tooltips, notes, legend, first-run, line graph */
   .c-hi { color: var(--hi); }
+  .imx { width: auto; border-collapse: separate; border-spacing: 6px; }
+  .imx th { color: var(--muted); font-weight: 400; text-align: center; min-width: 76px; } .imx th.cur { color: var(--hi); }
+  .imx td.who { padding-right: 12px; color: var(--ink); text-transform: capitalize; }
+  .ic { width: 100%; height: 30px; border-radius: 4px; cursor: pointer; font: 12px "Geist Mono", monospace; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); }
+  .ic.sel { outline: 1px solid var(--hi); outline-offset: 1px; } .ic:focus-visible { outline: 1px solid var(--lime); outline-offset: 1px; }
+  .ilg { display: flex; gap: 16px; color: var(--muted); font-size: 10px; margin: 6px 0; } .ilg i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
   .gl { border-bottom: 1px dotted var(--muted); cursor: help; }
   .gl:focus-visible, .hit:focus-visible { outline: 1px solid var(--lime); outline-offset: 1px; }
   #tip { position: fixed; z-index: 100; max-width: 280px; background: var(--hi); color: var(--bg); font: 11px/1.35 "Geist Mono", monospace; padding: 5px 8px; border-radius: 3px; pointer-events: none; display: none; white-space: pre-line; text-transform: none; letter-spacing: 0; font-weight: 400; box-shadow: 0 2px 10px rgba(0,0,0,0.6); }
@@ -896,30 +902,62 @@ function renderUsage(el) {
 
 // Integrity page (src/integrity/): per check flags, score and codes for the window, from /api/integrity. The receiver runs the checks in a child process and answers
 // from the last finished run, so this page shows "running" until the first one is done. Only counts, scores, codes and a file ordinal + line are ever shown: no text, paths or ids.
-let IN = null, inBusy = false, inAgain = false;
+let IN = null, inBusy = false, inSel = null, inKey = '';
 async function refreshIntegrity() {
-  if (view !== 'integrity') return; if (inBusy) { inAgain = true; return; } inBusy = true; const d = days;
-  try { const r = await fetch(`${API}/api/integrity?days=${d}`); if (!r.ok) throw new Error('HTTP ' + r.status); const j = await r.json(); if (d === days) { IN = { ...j, d }; if (view === 'integrity') renderView(); } }
-  catch (e) { if (d === days) { IN = { d, status: 'error', error: 'the receiver did not answer (' + (e?.message || 'unreachable') + ')', report: null }; if (view === 'integrity') renderView(); } }
-  inBusy = false; if (inAgain || d !== days) { inAgain = false; refreshIntegrity(); }   // the window changed while this was in flight
+  if (view !== 'integrity' || inBusy) return; inBusy = true;
+  try { const r = await fetch(`${API}/api/integrity?all=1`); if (!r.ok) throw new Error('HTTP ' + r.status); IN = await r.json(); }
+  catch (e) { const msg = 'the receiver did not answer (' + (e?.message || 'unreachable') + ')'; IN = IN?.windows ? { ...IN, status: 'error', error: msg } : { status: 'error', error: msg, windows: null }; }
+  inBusy = false;
+  const key = JSON.stringify(IN); if (view === 'integrity' && key !== inKey) { inKey = key; renderView(); }   // an unchanged poll must not rebuild the page (it would drop keyboard focus)
+}
+const IWIN = ['7d', '30d', '90d', 'all'];
+const inWinOf = (d) => d === 0 ? 'all' : d <= 7 ? '7d' : d <= 30 ? '30d' : '90d';
+// The matrix model: checks and windows come from the data. null when there is nothing to draw yet (no run, or a run with no windows).
+function inModel() {
+  const W = IN?.windows; if (!W || typeof W !== 'object') return null;
+  const wins = IWIN.filter((w) => W[w] && W[w].checks), cw = inWinOf(days);
+  const names = []; for (const w of wins) for (const k of Object.keys(W[w].checks || {})) if (!names.includes(k)) names.push(k);
+  if (!wins.length || !names.length) return null;
+  const cell = (k, w) => { const c = W[w]?.checks?.[k]; return !c || c.status === 'not_run' ? { st: 'off', c } : c.flags > 0 ? { st: 'flag', c } : { st: 'ok', c }; };
+  const m = { W, wins, cw, names, cell };
+  if (!inSel || !names.includes(inSel.k) || !wins.includes(inSel.w)) inSel = { k: names.find((k) => cell(k, wins.includes(cw) ? cw : wins[0]).st === 'flag') || names[0], w: wins.includes(cw) ? cw : wins[0] };
+  return m;
+}
+const inLab = (k) => esc(String(k).replace(/_/g, ' '));
+function inDetail(m) {
+  const sc = m.cell(inSel.k, inSel.w), c = sc.c, v = m.W[inSel.w];
+  const codes = Object.entries(c?.codes || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="gl">${esc(k.replace(/_/g, ' '))}</span> ${fmt(n)}`).join(' · ');
+  const where = (c?.sample || []).slice(0, 10).map((x) => `${esc(String(x.code).replace(/_/g, ' '))}: file ${esc(x.file)}:${esc(x.line)}`).join('<br>');
+  return `<div class="q">${inLab(inSel.k)} · ${esc(inSel.w)}</div>`
+    + (sc.st === 'off' ? '<div class="note">Not run for this window.</div>'
+      : `<div class="note">${fmt(c.flags || 0)} flag${c.flags === 1 ? '' : 's'}${c.score != null ? ' · score ' + Number(c.score).toFixed(4) : ''} · ${fmt(v.population?.requests || 0)} requests${v.population?.sessions != null ? ', ' + fmt(v.population.sessions) + ' sessions' : ''}</div>`
+        + (codes ? `<div class="note">Codes: ${codes}</div>` : '')
+        + (where ? `<div class="note">Where (first few): ${where}</div>` : c.flags ? `<div class="note">${IN.summary ? 'Locations are not included in a shared snapshot.' : 'No location recorded for these flags.'}</div>` : ''));
 }
 function renderIntegrity(el) {
-  const head = `<div class="note">Consistency checks over your Claude Code transcripts and the telemetry Tokenpull stored: record integrity, agreement between the two sources, cache re-sending patterns, double counting. A flag means <b>worth a look</b>, not cheating: on honest data the usual flags are clock quirks and sessions that ran while the receiver was down. Flags point at a file number and line only; nothing from a prompt or a path is shown.</div>`;
-  if (!IN || IN.d !== days) { el.innerHTML = head + '<div class="empty">Loading…</div>'; return; }
+  const head = `<div class="note">Consistency checks over your Claude Code transcripts and the telemetry Tokenpull stored. A flag means <b>worth a look</b>, not cheating: on honest data the usual flags are clock quirks and sessions that ran while the receiver was down. Flags point at a file number and line only; nothing from a prompt or a path is shown.</div>`;
+  if (!IN) { el.innerHTML = head + '<div class="empty">Loading…</div>'; return; }
   if (IN.status === 'off') { el.innerHTML = head + '<div class="empty">Integrity checks are turned off (integrity.enabled in the config, or SIGRANK_OTEL_INTEGRITY=0).</div>'; return; }
-  const v = IN.report;
-  if (!v) { el.innerHTML = head + `<div class="empty">${IN.status === 'error' ? 'The last run failed: ' + esc(IN.error || 'unknown error') + '. It retries about once a minute.' : 'Running the checks in the background (about 20 s on a large history)…'}</div>`; return; }
-  const rows = Object.entries(v.checks || {});
-  const anyWhere = rows.some(([, c]) => (c.sample || []).length);
-  const name = (k) => esc(k.replace(/_/g, ' '));
-  const codes = (c) => Object.entries(c.codes || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="gl">${esc(k.replace(/_/g, ' '))}</span> ${fmt(n)}`).join(' · ') || '—';
-  const where = (c) => (c.sample || []).slice(0, 5).map((x) => `${esc(x.code.replace(/_/g, ' '))}: file ${fmt(x.file)} line ${fmt(x.line)}`).join('<br>') || '—';
-  const total = rows.reduce((t, [, c]) => t + (c.flags || 0), 0);
-  el.innerHTML = head + `<div class="note">Window ${esc(v.window)}${days === 1 ? ' (24h has no window of its own)' : ''} · ${fmt(v.population?.requests || 0)} requests${v.population?.sessions != null ? ', ' + fmt(v.population.sessions) + ' sessions' : ''} · <b>${fmt(total)}</b> flag${total === 1 ? '' : 's'} in all.</div>`
-    + `<table><thead><tr><th>Check</th><th>Flags</th><th>Score</th><th>Codes</th>${anyWhere ? '<th>Where (first few)</th>' : ''}</tr></thead><tbody>`
-    + rows.map(([k, c]) => `<tr><td class="who">${name(k)}</td><td>${c.status === 'not_run' ? 'not run' : fmt(c.flags || 0)}</td><td>${c.score != null ? Number(c.score).toFixed(4) : '—'}</td><td>${codes(c)}</td>${anyWhere ? `<td>${where(c)}</td>` : ''}</tr>`).join('') + '</tbody></table>'
-    + rows.filter(([, c]) => c.note).map(([k, c]) => `<div class="note">${name(k)}: ${esc(c.note.charAt(0).toUpperCase() + c.note.slice(1))}. A flag means worth a look.</div>`).join('')
-    + `<div class="note">${esc(v.tool)} ${esc(v.version)} (${esc(v.hash || '')}) · last run ${IN.ranAt ? new Date(IN.ranAt).toLocaleString() : '—'}${IN.seconds != null ? ` (${fmt(IN.seconds, 1)} s)` : ''}${IN.refreshing ? ' · refreshing…' : ''}</div>`;
+  const m = inModel();
+  if (!m) { el.innerHTML = head + `<div class="empty">${IN.status === 'error' ? 'The last run failed: ' + esc(IN.error || 'unknown error') + '. It retries about once a minute.' : 'Running the checks in the background (about 20 s on a large history)…'}</div>`; return; }
+  const { W, wins, cw, names, cell } = m, stale = IN.status === 'error';
+  const COL = { ok: 'var(--lime)', flag: 'var(--orange)', off: 'var(--muted)' };
+  const banner = stale ? `<div class="note" style="color:var(--orange)">Stale: ${esc(IN.error || 'the last run failed')}. The matrix below is the last good run${IN.ranAt ? ' (' + esc(new Date(IN.ranAt).toLocaleString()) + ')' : ''}.</div>` : '';
+  const mat = `<table class="imx"${stale ? ' style="opacity:.55"' : ''}><thead><tr><th></th>${wins.map((w) => `<th${w === cw ? ' class="cur"' : ''}>${esc(w)}</th>`).join('')}</tr></thead><tbody>`
+    + names.map((k) => `<tr><td class="who">${inLab(k)}</td>${wins.map((w) => { const x = cell(k, w), on = inSel.k === k && inSel.w === w;
+      return `<td><button class="ic${on ? ' sel' : ''}" data-ik="${esc(k)}" data-iw="${esc(w)}" aria-pressed="${on}" style="--c:${COL[x.st]}" title="${x.st === 'off' ? 'not run' : x.c.score != null ? 'score ' + esc(x.c.score) : ''}">${x.st === 'off' ? '—' : x.st === 'ok' ? '✓' : fmt(x.c.flags)}</button></td>`; }).join('')}</tr>`).join('') + '</tbody></table>';
+  const legend = `<div class="ilg"><span><i style="background:var(--lime)"></i>clean</span><span><i style="background:var(--orange)"></i>flags: worth a look</span><span><i style="background:var(--muted)"></i>not run</span></div>`;
+  const note24 = days === 1 ? '<div class="note">24h has no window of its own; the 7d column is highlighted.</div>' : '';
+  const notes = names.filter((k) => W[cw]?.checks?.[k]?.note).map((k) => `<div class="note">${inLab(k)}: ${esc(W[cw].checks[k].note.charAt(0).toUpperCase() + W[cw].checks[k].note.slice(1))}. A flag means worth a look.</div>`).join('');
+  const w0 = W[wins[0]];
+  const foot = `<div class="note">${esc(w0.tool)} ${esc(w0.version)} · ${esc(w0.hash || '')} · last run ${IN.ranAt ? new Date(IN.ranAt).toLocaleString() : '—'}${IN.seconds != null ? ` (${fmt(IN.seconds, 1)} s)` : ''}${IN.refreshing ? ' · refreshing…' : ''}</div>`;
+  el.innerHTML = head + banner + note24 + mat + legend + `<div class="card full idt">${inDetail(m)}</div>` + notes + foot;
+  // Selecting updates in place (selected class + the detail card only): rebuilding the table would drop keyboard focus. Enter and Space click a button natively.
+  el.querySelectorAll('.ic').forEach((b) => { b.onclick = () => {
+    inSel = { k: b.dataset.ik, w: b.dataset.iw };
+    el.querySelectorAll('.ic').forEach((x) => { const on = x === b; x.classList.toggle('sel', on); x.setAttribute('aria-pressed', String(on)); });
+    el.querySelector('.idt').innerHTML = inDetail(m);
+  }; });
 }
 
 const MICON = { tokens: '◆', best: '★', class: '▲', first: '✦', streak: '🔥', count: '#' };
@@ -1365,7 +1403,7 @@ function bindSeg(id, attr, get, set) {
   const bs = document.querySelectorAll(`#${id} button`);
   bs.forEach((b) => { b.classList.toggle('on', b.dataset[attr] === String(get())); b.onclick = () => { set(b.dataset[attr]); bs.forEach((x) => x.classList.toggle('on', x === b)); }; });
 }
-bindSeg('win', 'd', () => days, (v) => { days = Number(v); store.set('tp-days', v); L = null; G = null; IN = null; refreshIntegrity(); A = ALAST[Number(v)] ? { ...ALAST[Number(v)], stale: true } : null; refresh(); refreshBoard(); refreshSessions(); });
+bindSeg('win', 'd', () => days, (v) => { days = Number(v); store.set('tp-days', v); L = null; G = null; A = ALAST[Number(v)] ? { ...ALAST[Number(v)], stale: true } : null; refresh(); refreshBoard(); refreshSessions(); });
 bindSeg('view', 'v', () => view, setView);
 bindSeg('mode', 'm', () => mode, (v) => { mode = v; store.set('tp-mode', v); render(); });
 bindSeg('ftab', 't', () => ftab, (v) => { ftab = v; store.set('tp-ftab', v); render(); document.querySelector('#feed .tw').scrollTop = 0; });
