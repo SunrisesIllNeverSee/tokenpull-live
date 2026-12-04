@@ -1,0 +1,11 @@
+{
+  "files": {
+    "integrity.mjs": "13fbbc5111ceee707f300999c41af17e335993122cca77e7e7dfcae6608ba713",
+    "humanlike.mjs": "fc86829f1d506d778d1c9a3b5a85da0061783afa95f8cda23a36cd38e5e954c6",
+    "model/human-v1.json": "cb6492329bb5719e6b746bdf7e3b16795627ae863679a383e3bf6215a5006c0e"
+  },
+  "source": "tokenpull-integrity (integrity/)",
+  "commit": "69360a7",
+  "not_vendored": "crossadapter.mjs (check 5 is dev-only: it needs adapter checkouts; integrity.mjs skips it when the file is absent); model/human-v1.lab.json (lab-only adversary results)",
+  "note": "Byte-for-byte copies of the source files; the logic is not forked. To update: copy the new files over them, then set commit and the sha256 values here (scripts/test-integrity.mjs checks them). Provenance lives in this sidecar, not in a header, so the files stay identical to their source."
+}

@@ -78,7 +78,20 @@ async function artifactCounts(d) {
   return null;
 }
 
-const snap = {}, cards = {};
+// Integrity checks (src/integrity/): the per-window summary only (flags, scores, codes), no sample locations. Waits (up to 3 minutes) for the receiver's background run; null when
+// the checks are off, failed, or not finished.
+let igWaited = false;   // one run serves every window, so only the first request waits for it
+async function integrityCounts(d) {
+  for (let i = 0; i < (igWaited ? 1 : 90); i++) {
+    const g = await get(`/api/integrity?days=${d}&summary=1`);
+    if (!g || g.status === 'off' || g.status === 'error') return null;
+    if (g.status === 'ready' && g.report) return g;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return null;
+}
+
+const snap = {}, cards = {}, integrity = { windows: {} };
 const put = (url, data) => { if (data != null) snap[url.replace(UUID, (m) => hashId(m))] = scrub(data); };
 
 console.error(`exporting from ${base}`);
@@ -91,6 +104,9 @@ for (const d of WINDOWS) {
   put(`/api/artifact?days=${d}`, await artifactCounts(d));
   put(`/api/sigrank?days=${d}`, await get(`/api/sigrank?days=${d}`));
   put(`/api/usage?days=${d}`, await get(`/api/usage?days=${d}`));
+  const ig = await integrityCounts(d); igWaited = true;
+  if (!ig) console.error(`  window ${d || 'all'}: integrity summary skipped (checks off, failed or not finished)`);
+  if (ig) { put(`/api/integrity?days=${d}`, ig); if (ig.window && d !== 1) { Object.assign(integrity, { tool: ig.report.tool, version: ig.report.version, hash: ig.report.hash, ranAt: ig.ranAt }); integrity.windows[ig.window] = ig.report; } }
   if (demo) { const a = snap[`/api/artifact?days=${d}`]; if (a) cards[d] = artifactCard(a, { days: d }); console.error(`  window ${d || 'all'}: aggregates only`); continue; }
   put(`/api/board?days=${d}`, await get(`/api/board?days=${d}`));
   const list = await get(`/api/sessions?days=${d}`);
@@ -101,8 +117,9 @@ for (const d of WINDOWS) {
 }
 
 const exportedAt = new Date().toISOString();
+const integrityBlock = Object.keys(integrity.windows).length ? integrity : null;
 const shim = `<script>
-window.__SNAPSHOT = ${JSON.stringify({ exportedAt, demo, data: snap })};\nif (${demo}) document.write('<style>#view button[data-v=sessions],#view button[data-v=board],[data-act=submit]{display:none}</style>');
+window.__SNAPSHOT = ${JSON.stringify({ exportedAt, demo, data: snap, integrity: integrityBlock })};\nif (${demo}) document.write('<style>#view button[data-v=sessions],#view button[data-v=board],[data-act=submit]{display:none}</style>');
 (() => {
   const S = window.__SNAPSHOT.data, real = window.fetch.bind(window);
   const reply = (body, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
@@ -147,6 +164,6 @@ const head = src.slice(src.indexOf('<head>') + 6, src.indexOf('</head>')).replac
 const body = src.slice(src.indexOf('<body>') + 6, src.indexOf('</body>')).replace(/setInterval\([^;]*;/g, '');
 fs.writeFileSync(path.join(outDir, 'artifact.html'), `<title>SigRank OTel Snapshot</title>\n<style>:root{color-scheme:dark}</style>\n${head}\n${shim}\n${body}`);
 }
-fs.writeFileSync(path.join(outDir, 'data.json'), JSON.stringify({ exportedAt, data: snap }));
+fs.writeFileSync(path.join(outDir, 'data.json'), JSON.stringify({ exportedAt, data: snap, integrity: integrityBlock }));
 const kb = (f) => Math.round(fs.statSync(path.join(outDir, f)).size / 1024);
 console.error(`wrote ${outDir}/index.html (${kb('index.html')} KB), data.json (${kb('data.json')} KB), ${Object.keys(snap).length} responses`);

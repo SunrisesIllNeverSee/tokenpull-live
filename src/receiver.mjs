@@ -23,6 +23,8 @@ import { configureClassifier } from './classify.mjs';
 import { usage } from './usage.mjs';
 import { deltas, modelDetail, calc, card, artifactCard, submit } from './extras.mjs';
 import { gitStatus, gitView } from './git.mjs';
+import { createIntegrityJob } from './integrity/job.mjs';
+import { windowForDays, summaryOf } from './integrity/index.mjs';
 import { artifactView, artifactScan, setTagStore, compactionCounts } from './artifact.mjs';
 import { scrub, scrubRes } from './privacy.mjs';
 import { makeMasker, loadSalt, guardResponse, ALIAS_RE } from './mask.mjs';
@@ -171,6 +173,11 @@ function gitWindows(days) {
   return { since, paired };
 }
 const WINDOWS = [0, 1, 7, 30, 90];  // the dashboard's windows: /api/git and /api/artifact start background work per window, so nothing else is accepted
+// Integrity checks (src/integrity/): run in a child process, answered from the last finished run.
+const integrityJob = cfg.integrity?.enabled ? createIntegrityJob() : null;
+// The worker child must not outlive the receiver.
+process.on('exit', () => integrityJob?.stop());
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { integrityJob?.stop(); process.exit(128 + (sig === 'SIGINT' ? 2 : 15)); });
 const J = { 'content-type': 'application/json' };
 const ok = (d, code = 200) => [code, J, JSON.stringify(d)];
 
@@ -250,6 +257,13 @@ http.createServer(async (req, res) => {
         if (!WINDOWS.includes(days)) return json(res, 400, { error: 'days must be one of 0, 1, 7, 30, 90' });
         const w = gitWindows(days), body = JSON.stringify({ days, ...artifactView(allRows(), { since: w.since, paired: w.paired, days }) });
         return res.writeHead(200, J).end(isLocal(req) ? body : maskProjects(body)); }  // off this machine: project folder names become aliases
+      // Integrity checks (src/integrity/): counts, scores and file ordinal + line per check, for one window. Never waits on the run: status is pending until the first one finishes.
+      if (u.pathname === '/api/integrity') {
+        if (!WINDOWS.includes(days)) return json(res, 400, { error: 'days must be one of 0, 1, 7, 30, 90' });
+        if (!integrityJob) return json(res, 200, { status: 'off', days });
+        const w = windowForDays(days), s = integrityJob(), v = s.run?.windows?.[w];
+        return json(res, 200, { status: s.status, refreshing: s.refreshing, startedAt: s.startedAt, error: s.error, days, window: w, ranAt: s.run?.ranAt ?? null, seconds: s.run?.seconds ?? null,
+          report: v ? (u.searchParams.get('summary') === '1' ? summaryOf(v) : v) : null }); }
       // Claude Code's own /usage panel numbers, reproduced from transcripts.
       if (u.pathname === '/api/usage') return json(res, 200, usage(days));
       if (u.pathname === '/api/summary') return cached(res, u, (rows) => ok({ ...summarize(rows, { sinceMs, windowDays: days }), ...hist(rows) }));

@@ -219,7 +219,18 @@ async function reconcileCmd() {
   console.log(has('--json') ? JSON.stringify(rep, null, 2) : `${dry ? '[dry run] ' : ''}${formatReport(rep)}${dry ? '\n\n[dry run] Nothing was changed.' : ''}`);
 }
 
+// Tokenpull Integrity (src/integrity/): consistency checks over the transcripts and stored telemetry. Read-only. Exit 0 even when flags exist: a flag means "worth a look".
+async function integrityCmd() {
+  const { runAll, formatView, WINDOW_NAMES } = await import('./integrity/index.mjs');
+  const w = flagVal('--window') ?? '7d';
+  if (!WINDOW_NAMES.includes(w)) { console.error(`--window needs one of ${WINDOW_NAMES.join(', ')} (got "${w}")`); process.exit(2); }
+  if (!has('--json')) console.error('Reading transcripts (about 20 s on a large corpus)...');
+  const run = await runAll(cfg), v = run.windows[w];
+  console.log(has('--json') ? JSON.stringify({ ...v, ranAt: run.ranAt, seconds: run.seconds }, null, 2) : formatView(v, run));
+}
+
 if (cmd === 'setup') setup();
+else if (cmd === 'integrity') await integrityCmd();
 else if (cmd === 'reconcile') await reconcileCmd();
 else if (cmd === 'doctor') await doctor();
 else if (cmd === 'uninstall') uninstall();
@@ -229,4 +240,5 @@ else console.log(`${NAME} <command>
   doctor [--port N]   check the receiver is this install, autostart, settings, recent data
   start               run the receiver in this terminal
   reconcile [--dry-run] [--json]  fill gaps from transcripts, remove duplicate request ids, show data coverage per window
+  integrity [--window 7d|30d|90d|all] [--json]  consistency checks over transcripts and stored data (flags = worth a look)
   uninstall [--env]   remove autostart (--env also removes the telemetry settings)`);

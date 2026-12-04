@@ -40,6 +40,7 @@ From a clone, `npm install` and then `node src/cli.mjs <command>` works the same
 | `doctor [--port N]` | Is the receiver on the port this install, is autostart pointing at the stable copy, are the settings in place, how old is the last event, is token-cascade found |
 | `start` | Run the receiver in this terminal (no autostart) |
 | `reconcile [--dry-run] [--json]` | Make the stored data match your transcripts: add requests the receiver never got (downtime, sessions from before setup), remove duplicate request ids, then print data coverage per window. `otel.jsonl` is never rewritten (the receiver appends to it): a duplicate is removed from `backfill.jsonl` or a rotated month, and a repeat inside `otel.jsonl` stays in the file and is skipped when the row index reads it. With `retentionDays` set, transcripts older than the cutoff are not brought back. Safe to run any time and again: a second run adds nothing, rows whose transcripts are gone from disk stay, and the files it changes are copied to `reconcile-backup-<time>/` in the data folder first. The running receiver picks the change up by itself. `--dry-run` only reports |
+| `integrity [--window 7d\|30d\|90d\|all] [--json]` | Consistency checks over your transcripts and stored telemetry (record integrity, agreement between the two sources, cache re-sending, double counting). Read-only; about 20 seconds on a large history. Prints flags, a score and the top codes per check; a flag means worth a look, not cheating. Always exits 0. The same checks run in the background for the dashboard's Integrity tab (`GET /api/integrity`) and ride along in snapshot exports as scores and counts only. Turn them off with `integrity.enabled: false` in the config or `SIGRANK_OTEL_INTEGRITY=0`. The checks themselves are a vendored copy of the Tokenpull Integrity tool (`src/integrity/`, provenance in `VENDORED.json`) |
 | `uninstall [--env]` | Remove autostart. `--env` also removes the telemetry settings (and restores any values the backup had) |
 
 ## What it stores and sends
@@ -107,6 +108,7 @@ token-cascade (the scoring library) comes from this package's own dependency. If
 | `src/pillars.mjs` | The `/api/pillars` body (pillars, real turns and sessions, provenance, coverage); also what the direct submit signs |
 | `src/coverage.mjs` | Is the stored data complete for a window: duplicates, missing requests, gap days, reach to the window start |
 | `src/reconcile.mjs` | `reconcile`: dedupe by request id across every stored file, gap-fill from transcripts, coverage before and after |
+| `src/integrity/` | `integrity`: the vendored checks (`integrity.mjs`), the wiring and cut-down views (`index.mjs`), the background run for the receiver (`job.mjs`, `worker.mjs`) |
 | `src/transcripts.mjs` | Background index of transcript request ids and times (no content), kept in the data folder |
 | `src/artifact.mjs` | The artifact lane: reads local transcripts, keeps only class, day, character and line counts |
 | `src/dashboard.html` | The dashboard (Artifact · Sessions · Daily · Milestones · Usage views, plus an opt-in Board) |

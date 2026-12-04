@@ -30,6 +30,8 @@ export function loadConfig() {
       fixStreamingUsage: env.SIGRANK_OTEL_BACKFILL_FIX_STREAMING_USAGE === '1' || (env.SIGRANK_OTEL_BACKFILL_FIX_STREAMING_USAGE == null && user.backfill?.fixStreamingUsage === true),
       roots: (env.SIGRANK_OTEL_BACKFILL_ROOTS ? env.SIGRANK_OTEL_BACKFILL_ROOTS.split(':') : Array.isArray(user.backfill?.roots) ? user.backfill.roots : []).filter(Boolean),
     },
+    // Integrity checks (src/integrity/): on by default, local only. { enabled: false } or SIGRANK_OTEL_INTEGRITY=0 turns off the dashboard panel, its API and the snapshot summary.
+    integrity: { enabled: !(env.SIGRANK_OTEL_INTEGRITY === '0' || (env.SIGRANK_OTEL_INTEGRITY == null && user.integrity?.enabled === false)) },
     mcpPath: env.SIGRANK_OTEL_MCP_PATH || user.mcpPath || null,  // optional: a sigrank-mcp checkout (adds the 7d+ SigRank row and Submit)
   };
 }

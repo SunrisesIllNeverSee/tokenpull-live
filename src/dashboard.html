@@ -303,7 +303,7 @@
     <h1 class="px">TOKENPULL <b>LIVE</b></h1>
     <span class="tag">SigRank · Claude Code OTel</span>
     <span class="live"><span id="dot" class="dot"></span><span id="status">connecting…</span></span>
-    <div class="seg push" id="view"><button data-v="artifact">Artifact</button><button data-v="sessions">Sessions</button><button data-v="daily">Daily</button><button data-v="miles">Milestones</button><button data-v="usage">Usage</button><button data-v="board" data-tip="Compare your totals with the public SignalAF board. Off by default: opening it is the only thing that contacts signalaf.com.">Board</button></div>
+    <div class="seg push" id="view"><button data-v="artifact">Artifact</button><button data-v="sessions">Sessions</button><button data-v="daily">Daily</button><button data-v="miles">Milestones</button><button data-v="usage">Usage</button><button data-v="integrity" data-tip="Consistency checks over your transcripts and stored telemetry. A flag means worth a look, not cheating.">Integrity</button><button data-v="board" data-tip="Compare your totals with the public SignalAF board. Off by default: opening it is the only thing that contacts signalaf.com.">Board</button></div>
     <div class="seg mode" id="mode"><button data-m="raw">Raw</button><button data-m="metrics">Metrics</button></div>
     <div class="seg" id="win"><button data-d="1">24h</button><button data-d="7">7d</button><button data-d="30">30d</button><button data-d="90">90d</button><button data-d="0">All</button></div>
     <div class="seg act"><button data-act="submit" data-tip="Preview the snapshot that would be sent to the SignalAF board. Nothing is sent.">Submit to board</button><button data-act="card" data-tip="A small image of your score you can share, plus the markdown to embed it.">Card</button></div>
@@ -362,7 +362,7 @@ let days = Number(store.get('tp-days', 7)), mode = store.get('tp-mode', 'metrics
 let S = null, B = null, L = null, R = null, G = null, A = null; const seen = new Set();
 let view = store.get('tp-view', 'artifact'), sproj = store.get('tp-sproj', ''), ssort = store.get('tp-ssort', 'last'), sall = store.get('tp-sall', '0') === '1';
 const openDays = new Set(); let openId = null, openMdl = null, D = null;
-const VIEWS = ['artifact', 'board', 'sessions', 'daily', 'miles', 'usage'];
+const VIEWS = ['artifact', 'board', 'sessions', 'daily', 'miles', 'usage', 'integrity'];
 const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const lv = () => days === 1 || R?.source === 'otel';  // scores come from live OTel counts (24h, or any window when sigrank-mcp is not installed)
 const winLabel = () => days ? (days === 1 ? '24h' : days + 'd') : 'all time';
@@ -894,6 +894,34 @@ function renderUsage(el) {
   el.querySelectorAll('#uw button').forEach((b) => b.onclick = () => { UW = Number(b.dataset.d); store.set('tp-uw', String(UW)); renderView(); });
 }
 
+// Integrity page (src/integrity/): per check flags, score and codes for the window, from /api/integrity. The receiver runs the checks in a child process and answers
+// from the last finished run, so this page shows "running" until the first one is done. Only counts, scores, codes and a file ordinal + line are ever shown: no text, paths or ids.
+let IN = null, inBusy = false, inAgain = false;
+async function refreshIntegrity() {
+  if (view !== 'integrity') return; if (inBusy) { inAgain = true; return; } inBusy = true; const d = days;
+  try { const r = await fetch(`${API}/api/integrity?days=${d}`); if (!r.ok) throw new Error('HTTP ' + r.status); const j = await r.json(); if (d === days) { IN = { ...j, d }; if (view === 'integrity') renderView(); } }
+  catch (e) { if (d === days) { IN = { d, status: 'error', error: 'the receiver did not answer (' + (e?.message || 'unreachable') + ')', report: null }; if (view === 'integrity') renderView(); } }
+  inBusy = false; if (inAgain || d !== days) { inAgain = false; refreshIntegrity(); }   // the window changed while this was in flight
+}
+function renderIntegrity(el) {
+  const head = `<div class="note">Consistency checks over your Claude Code transcripts and the telemetry Tokenpull stored: record integrity, agreement between the two sources, cache re-sending patterns, double counting. A flag means <b>worth a look</b>, not cheating: on honest data the usual flags are clock quirks and sessions that ran while the receiver was down. Flags point at a file number and line only; nothing from a prompt or a path is shown.</div>`;
+  if (!IN || IN.d !== days) { el.innerHTML = head + '<div class="empty">Loading…</div>'; return; }
+  if (IN.status === 'off') { el.innerHTML = head + '<div class="empty">Integrity checks are turned off (integrity.enabled in the config, or SIGRANK_OTEL_INTEGRITY=0).</div>'; return; }
+  const v = IN.report;
+  if (!v) { el.innerHTML = head + `<div class="empty">${IN.status === 'error' ? 'The last run failed: ' + esc(IN.error || 'unknown error') + '. It retries about once a minute.' : 'Running the checks in the background (about 20 s on a large history)…'}</div>`; return; }
+  const rows = Object.entries(v.checks || {});
+  const anyWhere = rows.some(([, c]) => (c.sample || []).length);
+  const name = (k) => esc(k.replace(/_/g, ' '));
+  const codes = (c) => Object.entries(c.codes || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="gl">${esc(k.replace(/_/g, ' '))}</span> ${fmt(n)}`).join(' · ') || '—';
+  const where = (c) => (c.sample || []).slice(0, 5).map((x) => `${esc(x.code.replace(/_/g, ' '))}: file ${fmt(x.file)} line ${fmt(x.line)}`).join('<br>') || '—';
+  const total = rows.reduce((t, [, c]) => t + (c.flags || 0), 0);
+  el.innerHTML = head + `<div class="note">Window ${esc(v.window)}${days === 1 ? ' (24h has no window of its own)' : ''} · ${fmt(v.population?.requests || 0)} requests${v.population?.sessions != null ? ', ' + fmt(v.population.sessions) + ' sessions' : ''} · <b>${fmt(total)}</b> flag${total === 1 ? '' : 's'} in all.</div>`
+    + `<table><thead><tr><th>Check</th><th>Flags</th><th>Score</th><th>Codes</th>${anyWhere ? '<th>Where (first few)</th>' : ''}</tr></thead><tbody>`
+    + rows.map(([k, c]) => `<tr><td class="who">${name(k)}</td><td>${c.status === 'not_run' ? 'not run' : fmt(c.flags || 0)}</td><td>${c.score != null ? Number(c.score).toFixed(4) : '—'}</td><td>${codes(c)}</td>${anyWhere ? `<td>${where(c)}</td>` : ''}</tr>`).join('') + '</tbody></table>'
+    + rows.filter(([, c]) => c.note).map(([k, c]) => `<div class="note">${name(k)}: ${esc(c.note.charAt(0).toUpperCase() + c.note.slice(1))}. A flag means worth a look.</div>`).join('')
+    + `<div class="note">${esc(v.tool)} ${esc(v.version)} (${esc(v.hash || '')}) · last run ${IN.ranAt ? new Date(IN.ranAt).toLocaleString() : '—'}${IN.seconds != null ? ` (${fmt(IN.seconds, 1)} s)` : ''}${IN.refreshing ? ' · refreshing…' : ''}</div>`;
+}
+
 const MICON = { tokens: '◆', best: '★', class: '▲', first: '✦', streak: '🔥', count: '#' };
 function renderMiles(el) {
   const ms = S.milestones || [];
@@ -1060,7 +1088,7 @@ function renderView() {
   const on = view !== 'board'; bt.style.display = on ? 'none' : ''; document.getElementById('bnote').style.display = on ? 'none' : ''; alt.style.display = on ? '' : 'none'; sec.classList.toggle('wide', on);
   if (!on) return;
   const keep = sec.scrollTop;
-  if (view === 'artifact') renderArtifactView(alt); else if (view === 'sessions') renderSessions(alt); else if (view === 'daily') renderDaily(alt); else if (view === 'usage') renderUsage(alt); else renderMiles(alt);
+  if (view === 'artifact') renderArtifactView(alt); else if (view === 'sessions') renderSessions(alt); else if (view === 'daily') renderDaily(alt); else if (view === 'usage') renderUsage(alt); else if (view === 'integrity') renderIntegrity(alt); else renderMiles(alt);
   sec.scrollTop = keep;
 }
 async function refreshSessions() {
@@ -1325,7 +1353,7 @@ async function refreshDeltas() {
 }
 function setView(v) {
   view = v; store.set('tp-view', v); document.querySelectorAll('#view button').forEach((x) => x.classList.toggle('on', x.dataset.v === v));
-  document.getElementById('board').scrollTop = 0; syncHash(); render(); refreshSessions(); if (v === 'board') refreshBoard();
+  document.getElementById('board').scrollTop = 0; syncHash(); render(); refreshSessions(); if (v === 'board') refreshBoard(); if (v === 'integrity') refreshIntegrity();
 }
 function applyHash() {
   const h = parseHash();
@@ -1337,7 +1365,7 @@ function bindSeg(id, attr, get, set) {
   const bs = document.querySelectorAll(`#${id} button`);
   bs.forEach((b) => { b.classList.toggle('on', b.dataset[attr] === String(get())); b.onclick = () => { set(b.dataset[attr]); bs.forEach((x) => x.classList.toggle('on', x === b)); }; });
 }
-bindSeg('win', 'd', () => days, (v) => { days = Number(v); store.set('tp-days', v); L = null; G = null; A = ALAST[Number(v)] ? { ...ALAST[Number(v)], stale: true } : null; refresh(); refreshBoard(); refreshSessions(); });
+bindSeg('win', 'd', () => days, (v) => { days = Number(v); store.set('tp-days', v); L = null; G = null; IN = null; refreshIntegrity(); A = ALAST[Number(v)] ? { ...ALAST[Number(v)], stale: true } : null; refresh(); refreshBoard(); refreshSessions(); });
 bindSeg('view', 'v', () => view, setView);
 bindSeg('mode', 'm', () => mode, (v) => { mode = v; store.set('tp-mode', v); render(); });
 bindSeg('ftab', 't', () => ftab, (v) => { ftab = v; store.set('tp-ftab', v); render(); document.querySelector('#feed .tw').scrollTop = 0; });
@@ -1349,7 +1377,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'r' || e.key === 'm') document.querySelector(`#mode button[data-m="${e.key === 'r' ? 'raw' : 'metrics'}"]`).click(); });
 
 refresh(); refreshBoard(); refreshDeltas();
-refreshSessions(); applyHash(); syncHash();
+refreshSessions(); applyHash(); syncHash(); refreshIntegrity();
 // Before the first data arrives, open straight onto the Artifact page instead of the other tabs' empty panels.
 if (!S && view === 'artifact') {
   document.querySelector('main').classList.add('art');
@@ -1360,7 +1388,7 @@ if (!S && view === 'artifact') {
 document.addEventListener('click', (e) => { const b = e.target.closest?.('#instcopy'); if (!b) return;
   const done = () => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); };
   try { navigator.clipboard.writeText(INSTALL_CMD).then(done, () => { const r = document.createRange(); r.selectNodeContents(document.getElementById('inst')); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = 'Press Ctrl+C'; }); } catch { b.textContent = 'Select and copy'; } });
-setInterval(refreshDeltas, 60000); setInterval(refresh, 3000); setInterval(refreshBoard, 300000); setInterval(refreshSessions, 15000);
+setInterval(refreshDeltas, 60000); setInterval(refresh, 3000); setInterval(refreshBoard, 300000); setInterval(refreshSessions, 15000); setInterval(refreshIntegrity, 5000);
 </script>
 </body>
 </html>
