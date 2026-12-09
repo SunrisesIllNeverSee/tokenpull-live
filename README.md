@@ -36,16 +36,16 @@ From a clone, `npm install` and then `node src/cli.mjs <command>` works the same
 
 | Command | What it does |
 |---|---|
-| `setup [--dry-run] [--port N]` | Settings + autostart + prints the dashboard link |
+| `setup [--dry-run] [--port N] [--verify-hook]` | Settings + autostart + prints the dashboard link. `--verify-hook` also registers the opt-in time-to-green hook (below) |
 | `doctor [--port N]` | Is the receiver on the port this install, is autostart pointing at the stable copy, are the settings in place, how old is the last event, is token-cascade found |
 | `start` | Run the receiver in this terminal (no autostart) |
 | `reconcile [--dry-run] [--json]` | Make the stored data match your transcripts: add requests the receiver never got (downtime, sessions from before setup), remove duplicate request ids, then print data coverage per window. `otel.jsonl` is never rewritten (the receiver appends to it): a duplicate is removed from `backfill.jsonl` or a rotated month, and a repeat inside `otel.jsonl` stays in the file and is skipped when the row index reads it. With `retentionDays` set, transcripts older than the cutoff are not brought back. Safe to run any time and again: a second run adds nothing, rows whose transcripts are gone from disk stay, and the files it changes are copied to `reconcile-backup-<time>/` in the data folder first. The running receiver picks the change up by itself. `--dry-run` only reports |
 | `integrity [--window 7d\|30d\|90d\|all] [--json]` | Consistency checks over your transcripts and stored telemetry (record integrity, agreement between the two sources, cache re-sending, double counting). Read-only; about 20 seconds on a large history. Prints flags, a score and the top codes per check; a flag means worth a look, not cheating. Always exits 0. The same checks run in the background for the dashboard's Integrity tab (`GET /api/integrity`) and ride along in snapshot exports as scores and counts only. Turn them off with `integrity.enabled: false` in the config or `SIGRANK_OTEL_INTEGRITY=0`. The checks themselves are a vendored copy of the Tokenpull Integrity tool (`src/integrity/`, provenance in `VENDORED.json`) |
-| `uninstall [--env]` | Remove autostart. `--env` also removes the telemetry settings (and restores any values the backup had) |
+| `uninstall [--env] [--hook]` | Remove autostart. `--env` also removes the telemetry settings (and restores any values the backup had); `--hook` removes the verify hook |
 
 ## What it stores and sends
 
-**Stored locally.** Everything goes to `~/.local/share/sigrank-otel/otel.jsonl`. Before a record is written, the receiver keeps only the attribute keys on an allowlist (`src/privacy.mjs`): session ids, token counts, costs, tool names, sizes, lengths and timings. Every other key is dropped, so identity fields (`user.*`, email, account id, `organization.id`), prompt and response text, tool parameters, file paths, command text and any content field Claude Code adds in future never reach disk, even if prompt or tool-detail logging is switched on.
+**Stored locally.** Everything goes to `~/.local/share/sigrank-otel/otel.jsonl`. Before a record is written, the receiver keeps only the attribute keys on an allowlist (`src/privacy.mjs`): session ids, token counts, costs, tool names, sizes, lengths and timings. Every other key is dropped, so identity fields (`user.*`, email, account id, `organization.id`), prompt and response text, tool parameters, file paths, command text and any content field Claude Code adds in future never reach disk, even if prompt or tool-detail logging is switched on. The one exception is a separate file, and only if you opt in: with the verify hook on, `verify.jsonl` holds a call id and a kind (`test`, `build` or `typecheck`) for each test, build or typecheck run, decided on your machine; the command text is never written (see [Time to green](#time-to-green-opt-in)).
 
 **Sent off the machine.** Only two outbound calls exist, and neither happens unless you ask:
 
@@ -74,6 +74,19 @@ Nothing else leaves the machine. The receiver listens on loopback only.
 `coverage.complete` is true only when the transcript check has finished, no request id is stored twice in the window, every request the transcripts show is stored (ignoring the last 10 minutes), no UTC day with transcript activity has zero stored rows, and stored data reaches back to the window start (for `all`, to the earliest transcript still on disk). With `retentionDays` set the window starts no earlier than the retention cutoff, and the reasons say so. If a later transcript rescan fails, the last index is kept but `complete` is false until a rescan works. Otherwise `reasons` says what is wrong and `sigrank-otel-cc reconcile` is the fix. `verifiableFromMs` is the earliest transcript on disk: older rows came from a backfill whose transcripts are gone and cannot be re-checked. The transcript check runs in the background (about 10 seconds the first time on 5 GB of transcripts, under a second after a restart); until it finishes `complete` is false with that reason.
 
 The direct submit (`POST /api/submit`, the dashboard's Submit button) follows the same rules: it signs these real turns and sessions, adds `metadata: { source: "otel-cc", turns_source, provenance, coverage }`, and a non-dry-run send is refused with HTTP 409 and the reasons while `coverage.complete` is false or no real turns can be counted.
+
+## Time to green (opt-in)
+
+The receiver never sees command text, and 64% of shell calls are `cd x && ...` chains, so telemetry alone cannot say which calls were tests. An optional hook decides this on your machine, from the command, before anything is written.
+
+- Turn it on with `setup --verify-hook` (add `--dry-run` to preview). It copies the app first, then adds a `PreToolUse` hook for `Bash` that points at the copy; other hooks and settings are untouched, `settings.json` is written atomically (a symlinked file stays a link), and `uninstall --hook` (or `uninstall --env`) removes only this hook. It refuses to run from an npx cache or a bare download on a platform without the app copy, and `doctor` checks that the hook file exists. It also writes `dataDir` into `~/.config/sigrank-otel/config.json`: Claude Code does not see your shell's environment, so a data folder set only through `SIGRANK_OTEL_DATA_DIR` would otherwise split the hook's file from the receiver's. To do it by hand, add this to `~/.claude/settings.json` (use the path of your copy of `src/hooks/verify-flag.mjs`, and set `dataDir` in the config file if you moved it):
+
+  ```json
+  { "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "node /path/to/src/hooks/verify-flag.mjs" } ] } ] } }
+  ```
+- It recognises these runners as the LAST command of a chain (`&&` before it is fine): `npm|pnpm|yarn|bun` `test`, `run test*`, `run build*`, `run typecheck*` (option flags such as `-r`, `--prefix x` or `--filter web` before the subcommand are skipped); `npx|bunx` `vitest|jest|tsc|playwright`; `pytest`, `python -m pytest`, `vitest`, `jest`, `tsc`, `playwright test`, `node --test`; `make test|build|check`; `cargo test|build|check`; `go test|build|vet`; `gradle|gradlew|mvn test`. A run followed by anything that could mask its exit status (`| tail`, `|| true`, `; echo done`, `&`, a later line) is not counted, because the result's success would not be the runner's. Comments, quoted text and `$(...)` are ignored. Anything else, or anything it cannot parse with confidence, writes nothing.
+- On a match it appends one line `{"tool_use_id":"...","v":1,"kind":"test|build|typecheck"}` to `verify.jsonl` in the data folder (folder mode 0700, file 0600). That is a boolean plus a kind: the command text, arguments and paths are never written, and the receiver's reader ignores any line with another shape. It reads at most 256 KB of input, runs offline, always exits 0 and never blocks a tool call. It is a `PreToolUse` hook because Claude Code does not run `PostToolUse` for a failed command, and the failed run is half of what is measured. With `retentionDays` set, the receiver's hourly maintenance drops verify lines whose result row has been pruned (they carry no time), keeping the newest 200.
+- The dashboard joins the flag to the Bash result by `tool_use_id`: green is a verify run that succeeded, red one that failed. Each session's whole history is walked, and a run, or a recovery, belongs to a window by the time it ended. The Artifact page shows one card with the median and mean time from the first red to the next green, first-pass green (the share of runs that passed with no red since the previous pass) and run counts. These are not SigRank metrics, they are not in `/api/pillars`, and nothing is sent anywhere. Edit survival is not computed: no line counts exist in this data.
 
 ## Settings (all optional)
 
@@ -111,6 +124,9 @@ token-cascade (the scoring library) comes from this package's own dependency. If
 | `src/integrity/` | `integrity`: the vendored checks (`integrity.mjs`), the wiring and cut-down views (`index.mjs`), the background run for the receiver (`job.mjs`, `worker.mjs`) |
 | `src/transcripts.mjs` | Background index of transcript request ids and times (no content), kept in the data folder |
 | `src/artifact.mjs` | The artifact lane: reads local transcripts, keeps only class, day, character and line counts |
+| `src/verify.mjs` | Decides locally whether a shell command is a test, build or typecheck run; reads and validates `verify.jsonl` |
+| `src/hooks/verify-flag.mjs` | The opt-in Claude Code hook that writes `{ tool_use_id, v, kind }` for those runs |
+| `src/mttg.mjs` | Time to green per session, from verify runs joined to Bash results; behind `/api/verify` |
 | `src/dashboard.html` | The dashboard (Artifact · Sessions · Daily · Milestones · Usage views, plus an opt-in Board) |
 
 ## Docs

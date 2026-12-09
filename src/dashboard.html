@@ -384,7 +384,7 @@ const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', min
 const API = location.pathname.replace(/\/index\.html$/, '').replace(/\/+$/, '');
 const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 let days = Number(store.get('tp-days', 7)), mode = store.get('tp-mode', 'metrics'), ftab = store.get('tp-ftab', 'feed');
-let S = null, B = null, L = null, R = null, G = null, A = null; const seen = new Set();
+let S = null, B = null, L = null, R = null, G = null, A = null, VF = null; const seen = new Set();
 let view = store.get('tp-view', 'artifact'), sproj = store.get('tp-sproj', ''), ssort = store.get('tp-ssort', 'last'), sall = store.get('tp-sall', '0') === '1';
 const openDays = new Set(); let openId = null, openMdl = null, D = null;
 const VIEWS = ['artifact', 'board', 'sessions', 'daily', 'miles', 'usage', 'integrity'];
@@ -1188,6 +1188,15 @@ function renderArtifactView(el) {
     <div class="bigs"><div><b>${cp(CK.medianDropShare)}</b>typical share of context dropped</div></div>
     <div class="note">Read from the transcripts: counts and token numbers only. ${P.same ? '' : `Since ${md(P.sinceMs)} (where telemetry exists).`}${!P.same && CW.total ? ` Whole window: ${fmt(CW.total)} in ${fmt(CW.sessions)} sessions.` : ''}</div></div>`;
 
+  // Time to green: test, build and typecheck runs flagged locally by the optional hook (src/hooks/verify-flag.mjs), joined to Bash results by tool_use_id. Not SigRank metrics.
+  const VTIP = 'Time to green is measured from the first failed test, build or typecheck run in a session to the next one that passes. First-pass green is the share of those runs that passed with no failure since the previous pass. Runs are recognised on this computer by an optional hook, which records only the call id and a kind (test, build or typecheck), never the command. Unresolved is sessions that ended on a failure. Edit survival is not computed: no line counts exist in this data. Not a SigRank metric.';
+  const vd = (ms) => (ms == null ? '—' : dur(ms / 1000));
+  const verifyCard = window.__SNAPSHOT ? '' : `<div class="card"><h3>Time to green <span class="push c-m" tabindex="0" data-tip="${escA(VTIP)}">local · not a SigRank metric</span></h3>${VF && VF.runs ? `
+    <div class="bigs"><div><b>${vd(VF.mttgMs.median)}</b>median, first failure to next pass</div><div><b>${vd(VF.mttgMs.mean)}</b>mean</div><div><b>${pct(VF.firstPassGreen, 0)}</b>first-pass green</div></div>
+    <div class="bigs"><div><b>${fmt(VF.runs)}</b>verify runs · ${winLabel()}</div><div><b>${fmt(VF.green)}</b>green</div><div><b>${fmt(VF.red)}</b>red</div><div><b>${fmt(VF.unresolved)}</b>sessions ending red</div></div>
+    <div class="note">${fmt(VF.resolved)} fixed after a failure, across ${fmt(VF.sessionCount)} sessions. Test, build and typecheck runs only. Edit survival is not computed.</div>`
+    : `<div class="note">No test, build or typecheck runs recorded${VF && VF.status === 'no-results' ? ' in this window' : ' yet'}. To measure green, turn on the local hook: <code>npx github:SunrisesIllNeverSee/tokenpull-live setup --verify-hook</code>, then restart Claude Code. The hook stores only the call id and a kind, never the command.</div>`}</div>`;
+
   // What leaves this laptop: every line is read from the code (src/receiver.mjs DROP and isLocal, src/mask.mjs, src/extras.mjs submit and artifactCard, src/export.mjs, src/score.mjs slim).
   const LV = (k, tip, body) => `<div style="margin:3px 0"><b class="gl" tabindex="0" data-tip="${escA(tip)}">${k}</b> ${body}</div>`;
   const leaves = `<div class="card two"><h3>What leaves this laptop</h3>
@@ -1195,6 +1204,7 @@ function renderArtifactView(el) {
     ${LV('Never leaves', 'The receiver writes only an allowlist of fields (counters, sizes, lengths, model and tool names, session ids; the list is in src/privacy.mjs). Everything else, including prompt text, reply text, tool parameters, file paths, command text and user and organization ids, is dropped before writing, and so is any new field Claude Code adds later. The transcript read keeps only class, time, character and line counts, plus an opaque per-file id used to count edits per file.', 'Prompt text, Claude\'s replies, tool parameters and command text, file paths and your account email or id are dropped before anything is written, even if Claude Code is set to log them, and so is any field that is not on a short allowlist. Stored on this computer only: session ids, model and tool names, the first word of each shell command, token counts, timings, and the length (a number) of each prompt.')}
     ${LV('Public page', 'Only if you put the dashboard behind a tunnel or proxy; the receiver itself listens on 127.0.0.1. Anything that is not addressed to localhost can only GET.', 'With a proxy on, anyone who opens it can read every number on this page, plus the per-session rows (models, tool names, times, compaction counts) and the live call feed. Session ids never leave: each one is replaced by an alias like <code>s-3fa2c1d9e7b4</code>, made with a secret key kept on this computer, so it cannot be turned back into the real id or matched to it, and the same session keeps the same alias. Opening a session on the public page works by that alias only. Project folder names are replaced by an alias like <code>project 3fa2</code>. It cannot submit, read the config or the daily ledger, or see repository rows from the git count.')}
     ${LV('On Submit', 'Source: buildPayload in sigrank-mcp, called from submit() in src/extras.mjs. Without allowSubmit in the config, Submit only previews and sends nothing.', 'Only when you press it, with <code>allowSubmit</code> on and an enrolled identity: codename, device id, public key, window (7d, 30d, 90d or all), model names, input, output, cache-read and cache-write token totals, the request count (also used as the message and turn counts), a few ratios computed from those, and a signature. No project names, session ids, per-day data or typed-input counts.')}
+    ${LV('Verify hook', 'Optional, off unless you ran setup with --verify-hook. src/hooks/verify-flag.mjs and src/verify.mjs.', 'If you turn it on, a hook on this computer checks each shell command for a test, build or typecheck runner and records only the call id and a kind (test, build or typecheck) in a local file. The command text is never written. Nothing is sent, and it is not part of Submit.')}
     ${LV('Share card', 'src/extras.mjs artifactCard. Your receiver draws it; nothing is uploaded unless you post the file.', 'An SVG with the window label, five shares of output tokens, the reported output token total and the failed-call count. No names, projects or ids.')}
     ${LV('Snapshot', 'src/export.mjs --demo, run by you.', 'A file you export yourself: aggregates only, no session or model pages, project and session aliases, and a scan that stops the export on an email, home path, user name, uuid or prompt key.')}
     ${LV('Board tab', 'src/receiver.mjs boardFetch.', 'Opening it asks signalaf.com for the public leaderboard (window, limit, view). None of your data is in that request.')}</div></div>`;
@@ -1203,7 +1213,7 @@ function renderArtifactView(el) {
     <details${artFull ? ' open' : ''}><summary>Full tables</summary>${tierBlock()}</details></div>`;
   const flTop = el.querySelector('.fl')?.scrollTop || 0;  // the page redraws every few seconds: keep the list position and the tables toggle
   // Grid of three columns: every row sums to three (1+1+1, 2+1, 2+1); without the project card the live list takes the last row alone.
-  el.innerHTML = hero + files + cmds + waste + byProject + stick + perDay + (byProject ? live : live.replace('<div class="card">', '<div class="card full">')) + turnsCard + compactCard + leaves + share + '</div>';
+  el.innerHTML = hero + files + cmds + waste + byProject + stick + perDay + (byProject ? live : live.replace('<div class="card">', '<div class="card full">')) + turnsCard + compactCard + verifyCard + leaves + share + '</div>';
   const fl = el.querySelector('.fl'); if (fl) fl.scrollTop = flTop;
   const det = el.querySelector('details'); if (det) det.ontoggle = () => { artFull = det.open; };
   el.querySelectorAll('.fl [data-sid]').forEach((r) => r.onclick = () => r.dataset.sid && openSession(r.dataset.sid));
@@ -1461,9 +1471,13 @@ async function refreshArtifact() {
   } catch {}
   aBusy = false;
 }
+async function refreshVerify() {
+  const d = days;
+  try { const r = await fetch(`${API}/api/verify?days=${d}`), j = r.ok ? await r.json() : null; if (d === days && JSON.stringify(j) !== JSON.stringify(VF)) { VF = j; if (view === 'artifact') render(); } } catch {}
+}
 async function refresh() {
   try {
-    refreshArtifact();
+    refreshArtifact(); refreshVerify();
     [S, R, G] = await Promise.all([fetch(`${API}/api/summary?days=${days}`).then((r) => r.json()), fetch(`${API}/api/sigrank?days=${days}`).then((r) => r.json()).catch(() => null),
       fetch(`${API}/api/git?days=${days}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)]);
     document.getElementById('dot').className = 'dot';

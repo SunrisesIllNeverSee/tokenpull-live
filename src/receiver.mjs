@@ -28,6 +28,7 @@ import { windowForDays, summaryOf } from './integrity/index.mjs';
 import { artifactView, artifactScan, setTagStore, compactionCounts } from './artifact.mjs';
 import { scrub, scrubRes } from './privacy.mjs';
 import { makeMasker, loadSalt, guardResponse, ALIAS_RE } from './mask.mjs';
+import { mttg, readVerify, verifyStamp, pruneVerify } from './mttg.mjs';
 
 const cfg = loadConfig();
 configureClassifier(cfg.classify);
@@ -115,7 +116,9 @@ async function boardFetch(win) {
 const t0 = performance.now();
 const store = openStore({ dbPath: path.join(path.dirname(out), 'otel.sqlite'), history, out, log: (m) => console.log(m) });
 // Monthly rollover (never deletes) at start and daily; retention only if retentionDays is set. Files that changed are re-synced right after.
-const maintain = () => { try { rotate(out); prune(out, cfg.retentionDays, Date.now(), history); store.syncAll(); store.ledger.close(); } catch (e) { console.error(`[maintain] ${e.message}`); } };
+// Verify lines carry no time, so retention keeps those whose result row survives, plus the newest few (src/mttg.mjs pruneVerify).
+const maintain = () => { try { rotate(out); prune(out, cfg.retentionDays, Date.now(), history); store.syncAll();
+    if (cfg.retentionDays) { const ids = new Set(); for (const r of store.rows) if (r.name === 'claude_code.tool_result' && r.attrs?.tool_use_id) ids.add(r.attrs.tool_use_id); pruneVerify(cfg.verify, ids); } store.ledger.close(); } catch (e) { console.error(`[maintain] ${e.message}`); } };
 maintain(); setInterval(maintain, 36e5).unref();
 // Transcript request index for the coverage check (built in the background; a copy is kept in the data folder).
 const tx = createTranscriptIndex({ roots: rootsOf(cfg), cachePath: path.join(path.dirname(out), 'transcript-index.json') });
@@ -220,6 +223,8 @@ http.createServer(async (req, res) => {
         allRows();
         return json(res, 200, { unit, rows: store.ledger.periods(unit, u.searchParams.get('from') || '', u.searchParams.get('to') || '\uffff') });
       }
+      // Time to green (src/mttg.mjs): verify runs from the local hook joined to Bash results by tool_use_id. Counts and durations only; not part of /api/pillars.
+      if (u.pathname === '/api/verify') return cached(res, u, (rows) => ok(mttg(rows, readVerify(cfg.verify), { sinceMs })), `|v${verifyStamp(cfg.verify)}`);
       if (u.pathname === '/api/deltas') return cached(res, u, (rows) => ok(deltas(rows)));
       if (u.pathname === '/api/model') return cached(res, u, (rows) => {
         const d = modelDetail(rows, u.searchParams.get('name') || '', { sinceMs, windowDays: days });

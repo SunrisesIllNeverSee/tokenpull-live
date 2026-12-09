@@ -16,6 +16,7 @@ export function loadConfig() {
     file, dataDir,
     port: Number(env.SIGRANK_OTEL_PORT || user.port || 4318),
     out: path.join(dataDir, 'otel.jsonl'),
+    verify: path.join(dataDir, 'verify.jsonl'),  // written by src/hooks/verify-flag.mjs: { tool_use_id, v, kind } per test/build/typecheck run, never the command
     codename: env.SIGRANK_OTEL_CODENAME || user.codename || null,
     cascadePath: env.SIGRANK_OTEL_CASCADE_PATH || user.cascadePath || null,
     retentionDays: days > 0 ? days : null,

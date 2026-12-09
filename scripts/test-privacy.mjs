@@ -45,4 +45,12 @@ const keep = /const KEEP = new Set\(\[([^\]]*)\]/.exec(fs.readFileSync(path.join
 assert.ok(keep.includes('session.id'), 'found the KEEP list in score.mjs');
 for (const m of keep.matchAll(/'([^']+)'/g)) need(m[1], 'score.mjs KEEP');
 assert.deepEqual([...missing.entries()], [], 'attribute keys read by the code but missing from the allowlist (src/privacy.mjs)');
+
+// the verify file: one fixed shape, nothing else. A line with any other key, a wrong version, an unknown kind or an id that is not a plain token is ignored by the reader.
+import { parseVerifyLine, verifyLine } from '../src/verify.mjs';
+assert.deepEqual(parseVerifyLine(verifyLine('toolu_01AbC', 'test')), { id: 'toolu_01AbC', kind: 'test' });
+assert.deepEqual(Object.keys(JSON.parse(verifyLine('toolu_01AbC', 'build'))), ['tool_use_id', 'v', 'kind'], 'the written line has exactly these keys');
+for (const bad of [{ tool_use_id: 'a', v: 1, kind: 'test', command: 'npm test' }, { tool_use_id: 'a', v: 2, kind: 'test' }, { tool_use_id: 'a', v: 1, kind: 'lint' }, { tool_use_id: 'a b', v: 1, kind: 'test' }, { tool_use_id: 'npm test --token=SECRET', v: 1, kind: 'test' }, { tool_use_id: 'a', v: 1 }])
+  assert.equal(parseVerifyLine(JSON.stringify(bad)), null, JSON.stringify(bad));
+assert.equal(parseVerifyLine('not json'), null);
 console.log('ok (privacy)');

@@ -24,6 +24,8 @@ const ATTR_KEYS = [
   // provenance flags written by this tool's own backfill
   'backfill', 'provenance', 'estimated',
 ];
+// Not in this list on purpose: the optional verify hook (src/hooks/verify-flag.mjs) decides on this machine, from the command text, whether a Bash call is a test, build or typecheck run,
+// and writes only { tool_use_id, v, kind } to its own file (verify.jsonl). The command text never reaches any file; src/verify.mjs is the only reader and rejects any other shape.
 const RES_KEYS = ['service.name', 'service.version', 'os.type', 'os.version', 'host.arch'];
 export const ATTR_ALLOW = new Set(ATTR_KEYS);
 export const RES_ALLOW = new Set(RES_KEYS);

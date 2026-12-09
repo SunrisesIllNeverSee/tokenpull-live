@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, configPath } from './config.mjs';
 import { depClosure } from './deps.mjs';
+import { hookPathStable } from './verify.mjs';
 
 // The receiver needs node:sqlite (Node 22.13+). Say so up front instead of crashing on an import error. doctor still runs and reports it.
 {
@@ -93,6 +94,51 @@ Restart=always
 WantedBy=default.target
 `;
 
+// Opt-in: a PreToolUse hook (Bash) that records only { tool_use_id, v, kind } for test, build and typecheck runs (src/hooks/verify-flag.mjs). Never the command.
+// PreToolUse, not PostToolUse: Claude Code skips PostToolUse when a command fails, and a failed run is the red half of time to green.
+const HOOK_REL = path.join('src/hooks', 'verify-flag.mjs');
+const hookFile = () => path.join(['darwin', 'linux'].includes(process.platform) ? appDir : pkgRoot, HOOK_REL);
+const hookCommand = () => `"${process.execPath}" "${hookFile()}"`;
+// Ours: the exact command setup writes, or a path inside a sigrank-otel install ending in the hook file. Another tool's verify-flag.mjs is not touched.
+const isOurHook = (h) => typeof h?.command === 'string' && (h.command === hookCommand() || /sigrank-otel[^"]*[\\/]src[\\/]hooks[\\/]verify-flag\.mjs"?$/.test(h.command));
+const plain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
+function checkHooksShape(hooks) {
+  if (hooks === undefined) return;
+  if (!plain(hooks) || (hooks.PreToolUse !== undefined && !Array.isArray(hooks.PreToolUse))) throw new Error(`"hooks" in ${settingsFile} is not in the usual shape (an object whose PreToolUse is a list). Not editing it; add the hook by hand (see the README).`);
+}
+// Returns { hooks, changed } with our hook added (or its command refreshed). Other hooks are untouched.
+function withVerifyHook(hooks) {
+  checkHooksShape(hooks);
+  const cmd = hookCommand(), pre = Array.isArray(hooks?.PreToolUse) ? hooks.PreToolUse.map((g) => ({ ...g, hooks: Array.isArray(g?.hooks) ? g.hooks.map((h) => ({ ...h })) : g?.hooks })) : [];
+  let found = false, changed = false;
+  for (const g of pre) for (const h of Array.isArray(g?.hooks) ? g.hooks : []) if (isOurHook(h)) { found = true; if (h.command !== cmd) { h.command = cmd; changed = true; } }
+  if (!found) { pre.push({ matcher: 'Bash', hooks: [{ type: 'command', command: cmd }] }); changed = true; }
+  return { hooks: { ...hooks, PreToolUse: pre }, changed };
+}
+// Only a group that BECAME empty through our removal is dropped; a group that was already empty is left as it was.
+function withoutVerifyHook(hooks) {
+  checkHooksShape(hooks);
+  if (!Array.isArray(hooks?.PreToolUse)) return { hooks, changed: false };
+  let changed = false;
+  const pre = hooks.PreToolUse.flatMap((g) => {
+    if (!Array.isArray(g?.hooks)) return [g];
+    const keep = g.hooks.filter((h) => !isOurHook(h));
+    if (keep.length === g.hooks.length) return [g];
+    changed = true;
+    return keep.length ? [{ ...g, hooks: keep }] : [];
+  });
+  const next = { ...hooks, PreToolUse: pre }; if (!pre.length) delete next.PreToolUse;
+  return { hooks: next, changed };
+}
+const hookRegistered = (cur) => (cur?.hooks?.PreToolUse || []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : [])).filter(isOurHook);
+// Settings are written to a temp file in the same folder (mode 0600) and renamed over the real file, so a crash never leaves half a file and a symlinked settings.json stays a link.
+function writeSettings(text) {
+  let real = settingsFile; try { real = fs.realpathSync(settingsFile); } catch {}
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  const tmp = path.join(path.dirname(real), `.${path.basename(real)}.${process.pid}.tmp`);
+  try { fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.renameSync(tmp, real); } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
+}
+
 // A key the user already has with a different value is replaced, not just set: show old -> new so it is never a surprise (the old value is in the backup).
 // Old values can hold credentials (headers, tokens, keys): those print as the key name only, every other old value as a short prefix.
 const SECRETISH = /HEADERS|TOKEN|KEY|AUTH|SECRET|PASSWORD|CREDENTIAL/i;
@@ -112,15 +158,26 @@ function setup() {
   const changes = Object.entries(block).filter(([k, v]) => cur.env?.[k] !== v);
   say(`${settingsFile}: ${changes.length ? `set ${changes.map(([k]) => k).join(', ')}` : 'telemetry settings already in place'} (other keys untouched)`);
   for (const line of replacedLines(cur.env, changes)) say(line);
-  if (!dry && changes.length) {
-    if (fs.existsSync(settingsFile) && !fs.existsSync(backupFile)) { fs.copyFileSync(settingsFile, backupFile); console.log(`Backup saved: ${backupFile}`); }
-    write(settingsFile, JSON.stringify({ ...cur, env: { ...cur.env, ...block } }, null, 2) + '\n');
+  let hookChange = false, hooks = cur.hooks;
+  if (has('--verify-hook')) {
+    if (!hookPathStable({ platform: process.platform, inNpxCache, isClone: fs.existsSync(path.join(pkgRoot, '.git')) })) {
+      console.error(`--verify-hook needs a copy of the app that stays put, and this run (${inNpxCache ? 'from an npx cache' : 'from a download'}) is not one. Install the package (npm install -g, or a clone) and run setup --verify-hook from there.`); process.exit(2);
+    }
+    try { ({ hooks, changed: hookChange } = withVerifyHook(cur.hooks)); } catch (e) { console.error(e.message); process.exit(2); }
+    say(`${settingsFile}: ${hookChange ? 'add a PreToolUse hook for Bash that flags test, build and typecheck runs (records only the call id and a kind, never the command)' : 'verify hook already in place'}`);
+    say(`${configPath()}: set dataDir ${cfg.dataDir} (Claude Code does not see this shell's environment, so the hook reads the data folder from here)`);
   }
+  const saveSettings = () => {  // called after the app copy below: the hook must never point at a file that is not there yet
+    if (dry || !(changes.length || hookChange)) return;
+    if (fs.existsSync(settingsFile) && !fs.existsSync(backupFile)) { fs.copyFileSync(settingsFile, backupFile); console.log(`Backup saved: ${backupFile}`); }
+    writeSettings(JSON.stringify({ ...cur, env: { ...cur.env, ...block }, ...(hooks !== undefined ? { hooks } : {}) }, null, 2) + '\n');
+  };
   if (dry) say(`data folder: ${cfg.dataDir}`); else fs.mkdirSync(cfg.dataDir, { recursive: true });
   if (portFlag !== undefined) {
     say(`${configPath()}: set port ${cfg.port} (so the autostarted receiver listens there too)`);
     if (!dry) { let u = {}; try { u = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {} write(configPath(), JSON.stringify({ ...u, port: cfg.port }, null, 2) + '\n'); }
   }
+  if (has('--verify-hook') && !dry) { let u = {}; try { u = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch {} write(configPath(), JSON.stringify({ ...u, dataDir: cfg.dataDir }, null, 2) + '\n'); }
   if (process.platform === 'darwin') {
     say(`autostart: copy the app to ${appDir}, then write ${plist} pointing at ${receiver}`);
     if (!dry) {
@@ -138,6 +195,7 @@ function setup() {
       else console.log('HOME is not your real home, so systemctl was skipped.');
     }
   } else console.log(`No autostart for ${process.platform}. Start it yourself with: ${selfCmd()} start`);
+  saveSettings();
   console.log(dry ? '\n[dry run] Nothing was changed.' : `\nDone. Restart Claude Code once so it starts sending data.\nDashboard: ${url}/`);
 }
 
@@ -181,6 +239,8 @@ async function doctor() {
   const want = envBlock(), env = s?.env || {};
   const missing = Object.keys(want).filter((k) => env[k] !== want[k]);
   line(!missing.length, `Claude Code telemetry settings in ${settingsFile}`, missing.length ? `${fixSetup}   (differs: ${missing.join(', ')})` : '');
+  const hk = hookRegistered(s);
+  if (hk.length) { const file = /"([^"]+verify-flag\.mjs)"/.exec(hk[0].command)?.[1]; line(!!file && fs.existsSync(file), `Verify hook registered in ${settingsFile} and its file exists`, `${fixSetup} --verify-hook   (the hook points at ${file || 'an unreadable path'}, which is missing)`); }
   const age = lastEventAge();
   line(age != null, age != null ? `Last event ${ago(age)} (${cfg.out})` : `Last event: none yet (${cfg.out})`, 'restart Claude Code after setup and send a prompt. If you did, an organization-managed settings file can override ~/.claude/settings.json: ask your admin, or check /status inside Claude Code');
   try { const { resolveCascade } = await import('./cascade.mjs'); const c = await resolveCascade(); line(true, `token-cascade found (${c.from})`); }
@@ -197,6 +257,13 @@ function uninstall() {
     if (realHome) run('systemctl', ['--user', 'disable', '--now', `${NAME}.service`]);
     if (fs.existsSync(unit)) { fs.unlinkSync(unit); console.log(`Removed ${unit}`); } else console.log('No autostart to remove.');
   }
+  const dropHook = has('--hook') || has('--env');  // removing the telemetry settings leaves a hook with nothing to feed: take it out too
+  if (dropHook) {
+    let cur = null; try { cur = readSettings(); } catch (e) { console.log(e.message); }
+    let r = { changed: false }; try { r = cur ? withoutVerifyHook(cur.hooks) : r; } catch (e) { console.log(e.message); }
+    if (r.changed) { const next = { ...cur, hooks: r.hooks }; if (!Object.keys(r.hooks).length) delete next.hooks; writeSettings(JSON.stringify(next, null, 2) + '\n'); console.log(`Verify hook removed from ${settingsFile}.`); }
+    else console.log('No verify hook to remove.');
+  } else { let cur = null; try { cur = readSettings(); } catch {} if (hookRegistered(cur).length) console.log('Note: the verify hook is still registered. Add --hook to remove it.'); }
   if (has('--env')) {
     // Put back only the telemetry keys, so any other settings you changed since setup stay.
     const cur = readSettings(); if (!cur) return console.log('No settings file; nothing to restore.');
@@ -204,7 +271,7 @@ function uninstall() {
     const env = { ...cur.env };
     for (const k of Object.keys(envBlock())) { if (k in old) env[k] = old[k]; else delete env[k]; }
     const next = { ...cur, env }; if (!Object.keys(env).length) delete next.env;
-    write(settingsFile, JSON.stringify(next, null, 2) + '\n');
+    writeSettings(JSON.stringify(next, null, 2) + '\n');
     console.log(`Telemetry settings removed from ${settingsFile}. Restart Claude Code to stop sending data.`);
   } else console.log('Telemetry settings left in place. Add --env to remove them too.');
   console.log(`Your data stays in ${cfg.dataDir}.`);
@@ -236,9 +303,9 @@ else if (cmd === 'doctor') await doctor();
 else if (cmd === 'uninstall') uninstall();
 else if (cmd === 'start') { process.argv.splice(2, 1); await import('./receiver.mjs'); }
 else console.log(`${NAME} <command>
-  setup [--dry-run] [--port N]  point Claude Code at the receiver and start it at login
+  setup [--dry-run] [--port N] [--verify-hook]  point Claude Code at the receiver and start it at login (--verify-hook also registers the opt-in test/build/typecheck flag hook)
   doctor [--port N]   check the receiver is this install, autostart, settings, recent data
   start               run the receiver in this terminal
   reconcile [--dry-run] [--json]  fill gaps from transcripts, remove duplicate request ids, show data coverage per window
   integrity [--window 7d|30d|90d|all] [--json]  consistency checks over transcripts and stored data (flags = worth a look)
-  uninstall [--env]   remove autostart (--env also removes the telemetry settings)`);
+  uninstall [--env] [--hook]   remove autostart (--env also removes the telemetry settings, --hook the verify hook)`);
