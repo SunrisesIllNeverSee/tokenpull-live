@@ -94,3 +94,32 @@ assert.equal(await __test.refresh(new Set(['../../etc/passwd'])), false);
 
 again.close(); fs.rmSync(tmp, { recursive: true, force: true });
 console.log('ok (live tags)');
+
+// 6. failing streak per tool: counts only, newest run, rejected calls skipped, out-of-order rows tolerated
+{
+  const { failStreak, addResult, newResultState, TOOL_STREAK_CAP } = await import('../src/score.mjs');
+  const st = (rows) => { const x = newResultState(); for (const [ms, ok, id] of rows) addResult(x, ms, ok, id); return x; };
+  assert.equal(failStreak(st([[1, true, 'a'], [2, false, 'b'], [3, false, 'c']]), new Set()), 2);
+  assert.equal(failStreak(st([[3, false, 'c'], [1, false, 'a'], [2, true, 'b']]), new Set()), 1, 'sorted by time, not arrival');
+  assert.equal(failStreak(st([[1, true, 'a'], [2, false, 'b'], [3, false, 'c']]), new Set(['c'])), 1, 'a rejected result is skipped');
+  assert.equal(failStreak(st([[1, false, 'a'], [2, false, 'b'], [3, false, 'c'], [4, true, 'd']]), new Set()), 0);
+  assert.equal(failStreak(undefined, new Set()), 0); assert.equal(failStreak(newResultState(), undefined), 0);
+  assert.equal(failStreak(st([[1, true, 'a'], [2, false, 'b'], [2, false, 'b'], [3, false, 'b']]), new Set()), 1, 'duplicated failure counted once');
+  assert.equal(failStreak(st([[1, false, null], [2, false, null]]), new Set()), 2, 'no tool_use_id: always counted');
+  assert.equal(failStreak(st([[5, true, 'x'], [5, false, 'y']]), new Set()), 1, 'equal timestamps: later arrival is newer (failure)');
+  assert.equal(failStreak(st([[5, false, 'x'], [5, true, 'y']]), new Set()), 0, 'equal timestamps: later arrival is newer (success)');
+  const big = newResultState(); for (let i = 0; i < 1000; i++) addResult(big, i, false, 'f' + i);
+  assert.ok(big.win.length <= 2 * TOOL_STREAK_CAP && big.ids.size <= 2 * TOOL_STREAK_CAP, 'memory bounded per tool');
+  assert.equal(failStreak(big, new Set()), TOOL_STREAK_CAP, 'a longer run reads as the cap');
+  // end to end through summarize: out-of-order rows, a rejected failure, counts only in the output
+  const { summarize } = await import('../src/score.mjs');
+  const dec = (id, tool, ms, d) => ({ kind: 'logs', name: 'claude_code.tool_decision', time: String(BigInt(ms) * 1000000n),
+    attrs: { 'session.id': SID, 'event.timestamp': new Date(ms).toISOString(), tool_name: tool, tool_use_id: id, decision: d } });
+  const t0 = NOW - H;
+  const sum = summarize([result('s5', 'Bash', t0 + 5000, false), result('s1', 'Bash', t0 + 1000, true), result('s2', 'Bash', t0 + 2000, false),
+    result('s3', 'Bash', t0 + 3000, false), result('s3', 'Bash', t0 + 3000, false), result('s4', 'Bash', t0 + 4000, false), dec('s4', 'Bash', t0 + 3900, 'reject'),
+    result('r1', 'Read', t0 + 1000, false), result('r2', 'Read', t0 + 2000, true)], { sinceMs: t0 - H });
+  const by = Object.fromEntries(sum.tools.map((t) => [t.name, t]));
+  assert.equal(by.Bash.failStreak, 3, 'newest run is s2,s3,s5; rejected s4 skipped'); assert.equal(by.Read.failStreak, 0);
+  assert.ok(Number.isInteger(by.Bash.failStreak) && !JSON.stringify(sum.tools).includes('toolu'), 'counts only: no ids in the tools summary');
+}

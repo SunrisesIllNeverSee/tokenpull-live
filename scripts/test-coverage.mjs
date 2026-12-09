@@ -182,14 +182,14 @@ assert.equal(none.turns, null); assert.equal(none.turnsSource, 'none'); assert.e
   const run = (opts) => submit(store.rows, cfg, { days: 7, tx: txIndex, now: NOW, ...opts });
   // the receiver rows are complete now (above); make a second store that is not
   const d3 = temp('coverage-bad-'), o3 = path.join(d3, 'otel.jsonl'), h3 = path.join(d3, 'backfill.jsonl');
-  write(o3, [api(Date.now() - 3600e3, 'x1'), prompt(Date.now() - 3600e3, 's1')]); write(h3, [api(Date.now() - 3000e3, 'x1', { backfill: true })]);   // the same request id in two files
+  write(o3, [api(NOW - 3600e3, 'x1'), prompt(NOW - 3600e3, 's1')]); write(h3, [api(NOW - 3000e3, 'x1', { backfill: true })]);   // the same request id in two files
   const bad = openStore({ dbPath: path.join(d3, 'otel.sqlite'), history: h3, out: o3 }); bad.syncAll();
-  const dryRes = await submit(bad.rows, cfg, { days: 7, dryRun: true, tx: txIndex, now: Date.now() });
+  const dryRes = await submit(bad.rows, cfg, { days: 7, dryRun: true, tx: txIndex, now: NOW });
   assert.equal(dryRes.status, 200); assert.equal(dryRes.body.status, 'dry_run'); assert.equal(dryRes.body.publication_eligible, false); assert.ok(dryRes.body.reasons.length);
   assert.equal(dryRes.body.payload.metadata.source, 'otel-cc'); assert.equal(dryRes.body.payload.metadata.turns_source, 'real');
   assert.deepEqual(Object.keys(dryRes.body.payload.metadata.provenance).sort(), ['logged', 'reported']); assert.equal(dryRes.body.payload.metadata.coverage.complete, false);
   assert.equal(dryRes.body.payload.raw_telemetry.turns_total, dryRes.body.turns, 'real turns (typed transcript prompts) are passed to the payload builder, not the request count'); assert.ok(dryRes.body.turns > 0);
-  const refused = await submit(bad.rows, cfg, { days: 7, dryRun: false, tx: txIndex, now: Date.now() });
+  const refused = await submit(bad.rows, cfg, { days: 7, dryRun: false, tx: txIndex, now: NOW });
   assert.equal(refused.status, 409); assert.equal(refused.body.status, 'coverage_incomplete'); assert.equal(refused.body.sent, false); assert.ok(refused.body.reasons.some((r) => /more than once/.test(r)));
   assert.equal(got, null, 'nothing was sent');
   // complete data: sent, with provenance and coverage in the metadata

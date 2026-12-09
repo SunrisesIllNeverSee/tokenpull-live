@@ -24,6 +24,30 @@ const KEEP = new Set(['session.id', 'event.timestamp', 'model', 'query_source', 
 const INTERN_KEYS = new Set(['session.id', 'model', 'query_source', 'tool_name', 'decision', 'success', 'type', 'language', 'agent_type', 'subagent.type', 'provenance']);
 let pool = new Map();
 const intern = (v) => { if (typeof v !== 'string' || v.length > 80) return v; const h = pool.get(v); if (h !== undefined) return h; if (pool.size > 50000) pool = new Map(); pool.set(v, v); return v; };
+// Failing streak per tool: the newest run of consecutive failed results, as a count. Counts only.
+// The server does not know the page's threshold (TOOL_STREAK_MIN, 3), so each tool keeps its newest TOOL_STREAK_CAP results: generous on purpose. A run longer than the cap reads as the cap.
+// Results are deduped by tool_use_id per tool (first arrival wins), so a retried or re-exported row cannot inflate the run. A result with no tool_use_id cannot be deduped or matched to a rejection, so it always counts.
+// Results you rejected (by tool_use_id) are skipped: they neither extend nor break the run. Equal timestamps: the later arrival is newer.
+export const TOOL_STREAK_CAP = 50;
+const newestFirst = (p, q) => q[0] - p[0] || q[3] - p[3];
+export function addResult(st, ms, ok, id) {  // st = { win: [[ms, ok, id, arrival]], ids: Set, n }
+  if (id) { if (st.ids.has(id)) return; st.ids.add(id); }
+  st.win.push([ms, ok, id || null, st.n++]);
+  if (st.win.length > 2 * TOOL_STREAK_CAP) {  // trim in batches: memory stays under 2 x cap per tool
+    st.win.sort(newestFirst); st.win.length = TOOL_STREAK_CAP;
+    st.ids = new Set(st.win.filter((x) => x[2]).map((x) => x[2]));
+  }
+}
+export const newResultState = () => ({ win: [], ids: new Set(), n: 0 });
+export function failStreak(st, rejected) {
+  let n = 0;
+  for (const [, ok, id] of [...(st?.win || [])].sort(newestFirst).slice(0, TOOL_STREAK_CAP)) {
+    if (id && rejected?.has(id)) continue;
+    if (ok) break;
+    n++;
+  }
+  return n;
+}
 export function slim(r) {
   if (!r || typeof r !== 'object') return r;
   const o = { kind: intern(r.kind), name: intern(r.name) };
@@ -179,6 +203,7 @@ export function summarize(rows, { sinceMs = 0, windowDays = 0, skip = null, noCo
   const localDay = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const day = (ms) => days[localDay(ms)] ??= { ...blank(), src: new Set(), gr: new Set(), added: 0, removed: 0 };
   const tool = (n) => tools[n || 'unknown'] ??= { calls: 0, timed: 0, ok: 0, ms: 0, bytes: 0, accept: 0, reject: 0 };
+  const toolRes = {}, toolRej = new Set();  // per tool: a bounded newest window of results (see failStreak), and the ids you rejected; used only for the streak count
 
   const pruneFeed = () => { feed.sort((p, q) => q.ms - p.ms); feed.length = Math.min(feed.length, 80); };  // stable: keeps exactly the top 80 the final sort would keep
   for (const r of (rows.since ? rows.since(sinceMs) : rows)) {
@@ -244,6 +269,7 @@ export function summarize(rows, { sinceMs = 0, windowDays = 0, skip = null, noCo
     } else if (r.name === 'claude_code.tool_result') {
       toolGr.add(rg); const t = tool(a.tool_name); const ok = a.success === 'true' || a.success === true;
       t.calls++; if (ok) t.ok++;
+      addResult(toolRes[a.tool_name || 'unknown'] ??= newResultState(), ms, ok, a.tool_use_id);
       if (a.duration_ms !== undefined) { t.timed++; t.ms += +a.duration_ms || 0; } t.bytes += +a.tool_result_size_bytes || 0;
       sess(sid, ms).tools++;
       feed.push({ ms, g: rg, kind: 'tool', sid, id: a.tool_use_id, label: a.tool_name, dur: +a.duration_ms || 0, bytes: +a.tool_result_size_bytes || 0, fail: !ok });
@@ -254,6 +280,7 @@ export function summarize(rows, { sinceMs = 0, windowDays = 0, skip = null, noCo
       continue;
     } else if (r.name === 'claude_code.tool_decision') {
       tool(a.tool_name)[a.decision === 'reject' ? 'reject' : 'accept']++;
+      if (a.decision === 'reject' && a.tool_use_id) toolRej.add(a.tool_use_id);
       continue;
     } else continue;
     const sx = sess(sid, ms), gx = rg; sx.src.add(rs); day(ms).src.add(rs); sx.gr.add(gx); day(ms).gr.add(gx); total.gr.add(gx);
@@ -277,7 +304,7 @@ export function summarize(rows, { sinceMs = 0, windowDays = 0, skip = null, noCo
     sources: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, fin(v)])),
     days: Object.fromEntries(Object.entries(days).sort().map(([k, v]) => [k, fin(v)])),
     toolsMeta: gradeFields(toolGr),
-    tools: Object.entries(tools).map(([name, t]) => ({ name, ...t, avgMs: t.timed ? t.ms / t.timed : 0 })).sort((p, q) => q.calls - p.calls),
+    tools: Object.entries(tools).map(([name, t]) => ({ name, ...t, avgMs: t.timed ? t.ms / t.timed : 0, failStreak: failStreak(toolRes[name], toolRej) })).sort((p, q) => q.calls - p.calls),
     ship: { ...ship, editProposed: ship.editAccept + ship.editReject, editByLanguage: editLangRows(editLang), ...gradeFields(shipGr) },
     pace: {
       ...gradeFields(paceGr),
