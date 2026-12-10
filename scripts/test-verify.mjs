@@ -142,6 +142,6 @@ assert.deepEqual(fs.readFileSync(pv, 'utf8').trim().split('\n'), [JSON.stringify
 fs.rmSync(pv);
 // the page card exists, is labelled, and says what it does not compute; the API stays out of /api/pillars
 const html = fs.readFileSync(path.join(root, 'src/dashboard.html'), 'utf8'), recv = fs.readFileSync(path.join(root, 'src/receiver.mjs'), 'utf8'), pil = fs.readFileSync(path.join(root, 'src/pillars.mjs'), 'utf8');
-assert.ok(html.includes('Time to green') && html.includes('not a SigRank metric') && html.includes('Edit survival is not computed') && html.includes('setup --verify-hook'));
+assert.ok(html.includes('Time to green') && html.includes('not a SigRank metric') && html.includes('Edit survival has its own card') && html.includes('setup --verify-hook'));
 assert.match(recv, /'\/api\/verify'/); assert.ok(!/verify|mttg/i.test(pil), 'pillars do not read verify data');
 console.log('ok (verify)');

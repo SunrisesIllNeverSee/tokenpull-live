@@ -29,6 +29,8 @@ import { artifactView, artifactScan, setTagStore, compactionCounts } from './art
 import { scrub, scrubRes } from './privacy.mjs';
 import { makeMasker, loadSalt, guardResponse, ALIAS_RE } from './mask.mjs';
 import { mttg, readVerify, verifyStamp, pruneVerify } from './mttg.mjs';
+import { readLineage, lineageStamp, loadLineageSalt, sessionHash, pruneLineage } from './lineage.mjs';
+import { survival } from './survival.mjs';
 
 const cfg = loadConfig();
 configureClassifier(cfg.classify);
@@ -118,7 +120,8 @@ const store = openStore({ dbPath: path.join(path.dirname(out), 'otel.sqlite'), h
 // Monthly rollover (never deletes) at start and daily; retention only if retentionDays is set. Files that changed are re-synced right after.
 // Verify lines carry no time, so retention keeps those whose result row survives, plus the newest few (src/mttg.mjs pruneVerify).
 const maintain = () => { try { rotate(out); prune(out, cfg.retentionDays, Date.now(), history); store.syncAll();
-    if (cfg.retentionDays) { const ids = new Set(); for (const r of store.rows) if (r.name === 'claude_code.tool_result' && r.attrs?.tool_use_id) ids.add(r.attrs.tool_use_id); pruneVerify(cfg.verify, ids); } store.ledger.close(); } catch (e) { console.error(`[maintain] ${e.message}`); } };
+    if (cfg.retentionDays) { const ids = new Set(); for (const r of store.rows) if (r.name === 'claude_code.tool_result' && r.attrs?.tool_use_id) ids.add(r.attrs.tool_use_id); pruneVerify(cfg.verify, ids); }
+    if (cfg.retentionDays) pruneLineage(cfg.lineage, Date.now() - cfg.retentionDays * 864e5); store.ledger.close(); } catch (e) { console.error(`[maintain] ${e.message}`); } };
 maintain(); setInterval(maintain, 36e5).unref();
 // Transcript request index for the coverage check (built in the background; a copy is kept in the data folder).
 const tx = createTranscriptIndex({ roots: rootsOf(cfg), cachePath: path.join(path.dirname(out), 'transcript-index.json') });
@@ -225,6 +228,14 @@ http.createServer(async (req, res) => {
       }
       // Time to green (src/mttg.mjs): verify runs from the local hook joined to Bash results by tool_use_id. Counts and durations only; not part of /api/pillars.
       if (u.pathname === '/api/verify') return cached(res, u, (rows) => ok(mttg(rows, readVerify(cfg.verify), { sinceMs })), `|v${verifyStamp(cfg.verify)}`);
+      // Edit survival (src/survival.mjs): share of accepted added lines still present after later edits, from the opt-in lineage hook (hashes only). Verification (D-10) sits beside it, never inside it. Local only; not part of /api/pillars.
+      if (u.pathname === '/api/survival') {
+        if (!isLocal(req)) return json(res, 403, { error: 'local only' });
+        return cached(res, u, (rows) => {
+          const salt = loadLineageSalt(cfg.lineageSalt, { create: false }), v = mttg(rows, readVerify(cfg.verify), { sinceMs });
+          return ok(survival(readLineage(cfg.lineage), rows, { sinceMs, verify: v, sessionKey: salt ? (id) => sessionHash(salt, id) : null }));
+        }, `|l${lineageStamp(cfg.lineage)}|v${verifyStamp(cfg.verify)}`);
+      }
       if (u.pathname === '/api/deltas') return cached(res, u, (rows) => ok(deltas(rows)));
       if (u.pathname === '/api/model') return cached(res, u, (rows) => {
         const d = modelDetail(rows, u.searchParams.get('name') || '', { sinceMs, windowDays: days });

@@ -1,6 +1,6 @@
 // Time to green, from verify runs (test, build, typecheck) joined to Bash tool results by tool_use_id.
 // The hook (src/hooks/verify-flag.mjs) records only { tool_use_id, v, kind }; the result row carries success. Green = a verify run that succeeded, red = one that failed.
-// Not SigRank metrics. Edit survival is not computed: no line counts exist in this data.
+// Not SigRank metrics. Edit survival is computed separately (src/survival.mjs, from the opt-in edit-lineage hook); this file never reads lineage data, and survival never reads verification into its number.
 import fs from 'node:fs';
 import { parseVerifyLine } from './verify.mjs';
 

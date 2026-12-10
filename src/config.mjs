@@ -17,6 +17,8 @@ export function loadConfig() {
     port: Number(env.SIGRANK_OTEL_PORT || user.port || 4318),
     out: path.join(dataDir, 'otel.jsonl'),
     verify: path.join(dataDir, 'verify.jsonl'),  // written by src/hooks/verify-flag.mjs: { tool_use_id, v, kind } per test/build/typecheck run, never the command
+    lineage: path.join(dataDir, 'lineage.jsonl'),  // written by src/hooks/edit-lineage.mjs: salted hashes of the file, the session and each changed line, never text or paths
+    lineageSalt: path.join(dataDir, 'lineage.salt'),  // per-install salt for those hashes (not alias.salt)
     codename: env.SIGRANK_OTEL_CODENAME || user.codename || null,
     cascadePath: env.SIGRANK_OTEL_CASCADE_PATH || user.cascadePath || null,
     retentionDays: days > 0 ? days : null,
