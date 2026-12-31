@@ -18,11 +18,14 @@
   "author": "Deric J. McHenry",
   "scripts": {
     "test": "node scripts/run-tests.mjs",
-    "golden": "node scripts/golden-check.mjs"
+    "golden": "node scripts/golden-check.mjs",
+    "bench": "node bench/index.bench.mjs"
   },
   "devDependencies": {
+    "@codspeed/tinybench-plugin": "^6.1.1",
     "ajv": "^8.20.0",
     "fast-uri": "^3.1.9",
+    "tinybench": "^6.2.6",
     "tteop-spec": "^0.1.5-draft"
   }
 }
