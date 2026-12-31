@@ -1,5 +1,7 @@
 # sigrank-otel
 
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/SunrisesIllNeverSee/tokenpull-live?utm_source=badge)
+
 **See where your Claude Code output tokens actually went.**
 
 `/cost` and usage tools tell you how much you used. This tells you what it became: file text written (code, docs, config), commands that did work (build and test, file operations, git, subagents), read-only looking around, failed tool calls, and a residual it does not guess at. Every number is tagged reported, derived or estimated. Nothing leaves your machine.
@@ -128,6 +130,11 @@ token-cascade (the scoring library) comes from this package's own dependency. If
 | `src/hooks/verify-flag.mjs` | The opt-in Claude Code hook that writes `{ tool_use_id, v, kind }` for those runs |
 | `src/mttg.mjs` | Time to green per session, from verify runs joined to Bash results; behind `/api/verify` |
 | `src/dashboard.html` | The dashboard (Artifact · Sessions · Daily · Milestones · Usage views, plus an opt-in Board) |
+| `bench/` | Benchmarks on synthetic transcripts and OTel rows (`npm run bench`), measured on every pull request by [CodSpeed](https://codspeed.io) |
+
+## Benchmarks
+
+`npm run bench` runs the benchmarks in `bench/index.bench.mjs` with tinybench: OTLP protobuf decoding and scrubbing in the receiver, the transcript scan and `artifactView` of the artifact lane, `summarize` and `history` behind the dashboard, the integrity checks, and the command and file classifiers. The inputs are generated in a temporary folder (`bench/fixtures.mjs`); your own transcripts and telemetry are never read. In CI, `.github/workflows/codspeed.yml` runs the same command under CodSpeed in CPU simulation mode and reports changes on each pull request.
 
 ## Docs
 
